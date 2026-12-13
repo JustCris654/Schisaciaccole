@@ -26,6 +26,8 @@ const MAX_DEPTH: usize = 8;
 const MAX_PAGES: usize = 10;
 const MAX_RECORDS: usize = 5_000;
 const MAX_BODY_BYTES: usize = 2_000_000;
+const LOOKUP_FIELDS: &str = "name";
+const MEMBERSHIPS_FIELDS: &str = "nextPageToken,memberships(preferredMemberKey(id,namespace),type)";
 
 /// An intentionally opaque failure: response bodies, URLs and member identities
 /// never enter errors or logs. Every failure keeps the original invitation.
@@ -155,7 +157,10 @@ impl<'a> Resolver<'a> {
             return Err(Incomplete);
         }
         let url = endpoint(self.base_url, &["groups:lookup"])?;
-        let Some(lookup) = self.fetch::<Lookup>(url, &[("groupKey.id", email)]).await? else {
+        let Some(lookup) = self
+            .fetch::<Lookup>(url, &[("groupKey.id", email), ("fields", LOOKUP_FIELDS)])
+            .await?
+        else {
             return Ok(None);
         };
         if !valid_group_name(&lookup.name) {
@@ -182,7 +187,11 @@ impl<'a> Resolver<'a> {
         let mut token: Option<String> = None;
         let mut tokens = HashSet::new();
         for _ in 0..MAX_PAGES {
-            let mut query = vec![("view", "FULL"), ("pageSize", "500")];
+            let mut query = vec![
+                ("view", "FULL"),
+                ("pageSize", "500"),
+                ("fields", MEMBERSHIPS_FIELDS),
+            ];
             if let Some(token) = token.as_deref() {
                 query.push(("pageToken", token));
             }
@@ -471,6 +480,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/groups:lookup"))
             .and(query_param("groupKey.id", email))
+            .and(query_param("fields", "name"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(json!({"name": format!("groups/{id}")})),
             )
@@ -483,6 +493,10 @@ mod tests {
         Mock::given(method("GET"))
             .and(path(format!("/groups/{id}/memberships")))
             .and(query_param("view", "FULL"))
+            .and(query_param(
+                "fields",
+                "nextPageToken,memberships(preferredMemberKey(id,namespace),type)",
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(body))
             .expect(1)
             .mount(server)
@@ -504,6 +518,10 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/groups/team/memberships"))
             .and(query_param("view", "FULL"))
+            .and(query_param(
+                "fields",
+                "nextPageToken,memberships(preferredMemberKey(id,namespace),type)",
+            ))
             .and(query_param_is_missing("pageToken"))
             .respond_with(ResponseTemplate::new(200).set_body_json(
                 json!({"memberships":[user("ada@example.com")], "nextPageToken":"two"}),
@@ -514,6 +532,10 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/groups/team/memberships"))
             .and(query_param("pageToken", "two"))
+            .and(query_param(
+                "fields",
+                "nextPageToken,memberships(preferredMemberKey(id,namespace),type)",
+            ))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(json!({"memberships":[user("bob@example.com")]})),

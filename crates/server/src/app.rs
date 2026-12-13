@@ -15,6 +15,7 @@ use serde::Serialize;
 use sqlx::PgPool;
 use tower_governor::GovernorLayer;
 use tower_governor::governor::GovernorConfigBuilder;
+use tower_http::compression::CompressionLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 use tracing::info_span;
@@ -113,7 +114,9 @@ pub fn router(state: AppState) -> Router {
 /// [`serve`](crate::serve::serve) always adds) is answered with a 500. Requests over the limit get a 429 with a `Retry-After` header.
 /// `/healthz` and `/api/v1/*` are not limited.
 ///
-/// Every route is subject to [`REQUEST_TIMEOUT`], inside the request span.
+/// Responses negotiate compression with `Accept-Encoding`; requests without
+/// it receive an uncompressed body. Every route is subject to
+/// [`REQUEST_TIMEOUT`], inside the request span.
 ///
 /// Request spans record the method and the path only: query strings carry
 /// login states and codes, which must never be logged.
@@ -144,6 +147,7 @@ pub fn router_with_limit(state: AppState, auth_limit: Option<AuthRateLimit>) -> 
         .route(MEETINGS_PATH, get(meetings::list_meetings))
         .route(PREFERENCES_PATH, put(preferences::put_preference))
         .route(PREFERENCE_ROUTE, delete(preferences::delete_preference))
+        .layer(CompressionLayer::new())
         .layer(TimeoutLayer::with_status_code(
             StatusCode::REQUEST_TIMEOUT,
             REQUEST_TIMEOUT,

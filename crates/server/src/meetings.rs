@@ -13,7 +13,7 @@ use chrono::{DateTime, FixedOffset, TimeDelta};
 use openidconnect::AccessToken;
 use schisaciaccole_core::plan::normalize_title;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::value::RawValue;
 use uuid::Uuid;
 
 use crate::app::AppState;
@@ -133,7 +133,7 @@ async fn fetch_calendar_events(
     state: &AppState,
     user_id: Uuid,
     range: TimeRange,
-) -> Result<Vec<Value>, ApiFailure> {
+) -> Result<Vec<Box<RawValue>>, ApiFailure> {
     let result = with_google_token(state, user_id, |token| async move {
         calendar::fetch_events(
             state.google.http(),

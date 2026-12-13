@@ -8,6 +8,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use chrono::DateTime;
+use http_body_util::BodyExt;
 use schisaciaccole_core::api::{
     MEETINGS_PATH, Meeting, MeetingPreference, PersonKind, PreferencePerson, ResponseStatus,
 };
@@ -146,6 +147,10 @@ async fn full_flow_returns_mapped_meetings(pool: PgPool) {
         .and(query_param("orderBy", "startTime"))
         .and(query_param("eventTypes", "default"))
         .and(query_param("maxResults", "250"))
+        .and(query_param(
+            "fields",
+            "nextPageToken,items(id,status,summary,start/dateTime,end/dateTime,attendees(email,displayName,self,optional,resource,responseStatus),attendeesOmitted,recurringEventId)",
+        ))
         .and(query_param_is_missing("pageToken"))
         .respond_with(events_page(
             json!([daily, cancelled, all_day, declined, untitled]),
@@ -200,6 +205,58 @@ async fn full_flow_returns_mapped_meetings(pool: PgPool) {
     assert_eq!(carla.name, "Carla V.");
     assert_eq!(carla.response, ResponseStatus::Tentative);
     assert_eq!(meetings[1].title, "(senza titolo)");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn rejects_malformed_calendar_pages(pool: PgPool) {
+    let h = harness(pool).await;
+    let access_token = login(&h).await;
+    mock_refresh(&h, GOOGLE_ACCESS_TOKEN, 1).await;
+    let query = range_query(FROM, TO);
+
+    for body in ["{", r#"{"items":{}}"#] {
+        let _page = Mock::given(method("GET"))
+            .and(path(CALENDAR_EVENTS_PATH))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "application/json"))
+            .expect(1)
+            .mount_as_scoped(&h.google)
+            .await;
+
+        let response = meetings(&h, &access_token, &query).await;
+
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn compresses_meetings_when_gzip_is_accepted(pool: PgPool) {
+    let h = harness(pool).await;
+    let access_token = login(&h).await;
+    mock_refresh(&h, GOOGLE_ACCESS_TOKEN, 1).await;
+    let items: Vec<Value> = (0..12)
+        .map(|id| timed_event(&format!("daily_{id}"), "Daily sync"))
+        .collect();
+    mock_calendar(&h, GOOGLE_ACCESS_TOKEN, events_page(json!(items), None), 2).await;
+    let query = range_query(FROM, TO);
+
+    let identity = meetings(&h, &access_token, &query).await;
+    let request = Request::get(format!("{MEETINGS_PATH}?{query}"))
+        .header(header::AUTHORIZATION, format!("Bearer {access_token}"))
+        .header(header::ACCEPT_ENCODING, "gzip")
+        .body(Body::empty())
+        .unwrap();
+    let compressed = h.send(request).await;
+
+    assert_eq!(identity.status(), StatusCode::OK);
+    assert_eq!(compressed.status(), StatusCode::OK);
+    assert!(!identity.headers().contains_key(header::CONTENT_ENCODING));
+    assert_eq!(compressed.headers()[header::CONTENT_ENCODING], "gzip");
+    for response in [&identity, &compressed] {
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    }
+    let identity = identity.into_body().collect().await.unwrap().to_bytes();
+    let compressed = compressed.into_body().collect().await.unwrap().to_bytes();
+    assert!(compressed.len() < identity.len());
 }
 
 // The preference key ignores case and spacing; other titles stay without one.

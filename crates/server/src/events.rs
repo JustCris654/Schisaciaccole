@@ -4,7 +4,7 @@ use chrono::{DateTime, FixedOffset};
 use schisaciaccole_core::api::{Attendee, Meeting, ResponseStatus};
 use schisaciaccole_core::attendee::display_name_from_email;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::value::RawValue;
 use tracing::warn;
 
 /// Title of a meeting whose event has no summary.
@@ -54,8 +54,8 @@ struct GoogleAttendee {
 /// Each item is mapped with [`map_event`], which lists the events left out
 /// and the rules for titles and attendees. Duplicate events and events
 /// outside the requested range are not filtered.
-pub fn map_events(items: &[Value]) -> Vec<Meeting> {
-    items.iter().filter_map(map_event).collect()
+pub fn map_events(items: &[Box<RawValue>]) -> Vec<Meeting> {
+    items.iter().filter_map(|item| map_event(item)).collect()
 }
 
 /// Turns one Google Calendar event into a meeting.
@@ -73,8 +73,8 @@ pub fn map_events(items: &[Value]) -> Vec<Meeting> {
 /// the display name is missing or blank. A missing or unknown
 /// `responseStatus` becomes [`ResponseStatus::NeedsAction`]. `preference` is
 /// always `None`: the caller sets it.
-pub fn map_event(item: &Value) -> Option<Meeting> {
-    match GoogleEvent::deserialize(item) {
+pub fn map_event(item: &RawValue) -> Option<Meeting> {
+    match serde_json::from_str::<GoogleEvent>(item.get()) {
         Ok(event) => to_meeting(event),
         Err(_) => {
             warn!("skipping unparsable Google Calendar event");
@@ -150,9 +150,13 @@ fn response_status(value: Option<&str>) -> ResponseStatus {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json, value::to_raw_value};
 
     use super::*;
+
+    fn raw(item: Value) -> Box<RawValue> {
+        to_raw_value(&item).unwrap()
+    }
 
     fn event(id: &str) -> Value {
         json!({
@@ -170,7 +174,7 @@ mod tests {
     }
 
     fn single(item: Value) -> Meeting {
-        let meetings = map_events(&[item]);
+        let meetings = map_events(&[item].map(raw));
         assert_eq!(meetings.len(), 1);
         meetings.into_iter().next().unwrap()
     }
@@ -180,12 +184,12 @@ mod tests {
         let mut item = event("e1");
         item["status"] = json!("cancelled");
 
-        assert!(map_event(&item).is_none());
+        assert!(map_event(&raw(item)).is_none());
     }
 
     #[test]
     fn map_event_skips_unparsable_event() {
-        assert!(map_event(&json!({ "summary": "no id" })).is_none());
+        assert!(map_event(&raw(json!({ "summary": "no id" }))).is_none());
     }
 
     fn ids(meetings: &[Meeting]) -> Vec<&str> {
@@ -217,7 +221,7 @@ mod tests {
 
     #[test]
     fn keeps_google_order() {
-        let meetings = map_events(&[event("b"), event("a"), event("c")]);
+        let meetings = map_events(&[event("b"), event("a"), event("c")].map(raw));
 
         assert_eq!(ids(&meetings), ["b", "a", "c"]);
     }
@@ -227,7 +231,7 @@ mod tests {
         let mut cancelled = event("e1");
         cancelled["status"] = json!("cancelled");
 
-        let meetings = map_events(&[cancelled, event("e2")]);
+        let meetings = map_events(&[cancelled, event("e2")].map(raw));
 
         assert_eq!(ids(&meetings), ["e2"]);
     }
@@ -254,7 +258,7 @@ mod tests {
         all_day["start"] = json!({ "date": "2026-11-05" });
         all_day["end"] = json!({ "date": "2026-11-06" });
 
-        assert!(map_events(&[all_day]).is_empty());
+        assert!(map_events(&[all_day].map(raw)).is_empty());
     }
 
     #[test]
@@ -262,7 +266,7 @@ mod tests {
         let mut item = event("e1");
         item["end"] = json!({ "date": "2026-11-06" });
 
-        assert!(map_events(&[item]).is_empty());
+        assert!(map_events(&[item].map(raw)).is_empty());
     }
 
     #[test]
@@ -270,7 +274,7 @@ mod tests {
         let mut item = event("e1");
         item.as_object_mut().unwrap().remove("start");
 
-        assert!(map_events(&[item]).is_empty());
+        assert!(map_events(&[item].map(raw)).is_empty());
     }
 
     #[test]
@@ -283,7 +287,7 @@ mod tests {
             ]),
         );
 
-        assert!(map_events(&[declined]).is_empty());
+        assert!(map_events(&[declined].map(raw)).is_empty());
     }
 
     #[test]
@@ -449,7 +453,7 @@ mod tests {
         let mut broken = event("e1");
         broken["start"] = json!({ "dateTime": "tomorrow morning" });
 
-        let meetings = map_events(&[broken, event("e2")]);
+        let meetings = map_events(&[broken, event("e2")].map(raw));
 
         assert_eq!(ids(&meetings), ["e2"]);
     }
@@ -459,7 +463,7 @@ mod tests {
         let mut broken = event("e1");
         broken.as_object_mut().unwrap().remove("id");
 
-        let meetings = map_events(&[broken, event("e2")]);
+        let meetings = map_events(&[broken, event("e2")].map(raw));
 
         assert_eq!(ids(&meetings), ["e2"]);
     }
@@ -468,14 +472,14 @@ mod tests {
     fn skips_event_with_wrongly_typed_attendees() {
         let broken = with_attendees(event("e1"), json!("not a list"));
 
-        let meetings = map_events(&[broken, event("e2")]);
+        let meetings = map_events(&[broken, event("e2")].map(raw));
 
         assert_eq!(ids(&meetings), ["e2"]);
     }
 
     #[test]
     fn skips_item_that_is_not_an_object() {
-        let meetings = map_events(&[json!(42), event("e2")]);
+        let meetings = map_events(&[json!(42), event("e2")].map(raw));
 
         assert_eq!(ids(&meetings), ["e2"]);
     }
