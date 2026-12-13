@@ -174,13 +174,13 @@ pub fn abbreviate_name(name: &str, level: u8) -> String {
     if level == 0 {
         return trimmed.to_string();
     }
-    let words: Vec<&str> = trimmed.split_whitespace().collect();
-    if words.len() < 2 {
+    let words = trimmed.split_whitespace();
+    if words.clone().nth(1).is_none() {
         return trimmed.to_string();
     }
 
     let mut out = String::with_capacity(trimmed.len());
-    for (position, word) in words.iter().enumerate() {
+    for (position, word) in words.enumerate() {
         if level == 1 {
             if position == 0 {
                 out.push_str(word);

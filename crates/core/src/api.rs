@@ -89,6 +89,7 @@ pub struct Me {
     /// Email of the signed-in user.
     pub email: String,
     /// Display name, when the account has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
 }
 
@@ -132,6 +133,15 @@ pub struct ParticipantResolution {
     pub reauthorization_required: bool,
 }
 
+impl ParticipantResolution {
+    /// Returns true when resolution is complete and no reauthorization is required.
+    ///
+    /// Either flag being true makes the status non-default, including reauthorization alone.
+    pub fn is_default(&self) -> bool {
+        !self.incomplete && !self.reauthorization_required
+    }
+}
+
 /// A calendar event as returned by `GET /api/v1/meetings`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -149,12 +159,13 @@ pub struct Meeting {
     /// True when the calendar left out some attendees (very large events).
     pub attendees_omitted: bool,
     /// Group resolution status; independent of Calendar's omitted attendees.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "ParticipantResolution::is_default")]
     pub participant_resolution: ParticipantResolution,
     /// Identifier of the recurring series this event belongs to, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recurring_event_id: Option<String>,
     /// The signed-in user's saved preference for this meeting's normalized title.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preference: Option<MeetingPreference>,
 }
 
@@ -175,6 +186,7 @@ pub struct PreferencePerson {
     /// Kind of the person.
     pub kind: PersonKind,
     /// Email of the attendee; `Some` only for [`PersonKind::Attendee`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
     /// Label shown for the person.
     pub label: String,
@@ -363,12 +375,7 @@ mod tests {
                 "response": "needsAction",
             }],
             "attendees_omitted": false,
-            "participant_resolution": {
-                "incomplete": false,
-                "reauthorization_required": false,
-            },
             "recurring_event_id": "series1",
-            "preference": null,
         });
         assert_eq!(value, expected);
     }
@@ -394,6 +401,88 @@ mod tests {
             .remove("participant_resolution");
         let actual: Meeting = serde_json::from_value(value).unwrap();
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn meeting_optional_fields_accept_omission_and_explicit_null() {
+        let mut expected = sample_meeting();
+        expected.recurring_event_id = None;
+        let omitted = serde_json::to_value(&expected).unwrap();
+        for field in ["recurring_event_id", "preference", "participant_resolution"] {
+            assert!(omitted.get(field).is_none());
+        }
+        assert_eq!(
+            serde_json::from_value::<Meeting>(omitted.clone()).unwrap(),
+            expected
+        );
+        let mut explicit = omitted;
+        explicit["recurring_event_id"] = json!(null);
+        explicit["preference"] = json!(null);
+        explicit["participant_resolution"] = json!({
+            "incomplete": false,
+            "reauthorization_required": false,
+        });
+        assert_eq!(
+            serde_json::from_value::<Meeting>(explicit).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn meeting_serializes_every_non_default_resolution() {
+        for (incomplete, reauthorization_required) in [(true, false), (false, true), (true, true)] {
+            let mut meeting = sample_meeting();
+            meeting.participant_resolution = ParticipantResolution {
+                incomplete,
+                reauthorization_required,
+            };
+            let value = serde_json::to_value(&meeting).unwrap();
+            assert_eq!(
+                value["participant_resolution"],
+                json!({
+                    "incomplete": incomplete,
+                    "reauthorization_required": reauthorization_required,
+                })
+            );
+            assert_eq!(round_trip(&meeting), meeting);
+        }
+    }
+
+    #[test]
+    fn me_display_name_accepts_omission_and_explicit_null() {
+        let expected = Me {
+            email: "a@x.it".to_string(),
+            display_name: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&expected).unwrap(),
+            json!({"email": "a@x.it"})
+        );
+        for value in [
+            json!({"email": "a@x.it"}),
+            json!({"email": "a@x.it", "display_name": null}),
+        ] {
+            assert_eq!(serde_json::from_value::<Me>(value).unwrap(), expected);
+        }
+        let named = Me {
+            display_name: Some("Anna".to_string()),
+            ..expected
+        };
+        assert_eq!(round_trip(&named), named);
+    }
+
+    #[test]
+    fn preference_person_email_accepts_omission_and_explicit_null() {
+        let expected = sample_person(PersonKind::Manual, None);
+        for value in [
+            json!({"kind": "manual", "label": "Anna"}),
+            json!({"kind": "manual", "label": "Anna", "email": null}),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<PreferencePerson>(value).unwrap(),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -455,7 +544,7 @@ mod tests {
         };
         let expected = json!({
             "meeting_title": "Retro",
-            "people": [{"kind": "manual", "email": null, "label": "Anna"}],
+            "people": [{"kind": "manual", "label": "Anna"}],
         });
         assert_eq!(serde_json::to_value(value).unwrap(), expected);
     }

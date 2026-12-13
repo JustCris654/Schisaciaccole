@@ -904,7 +904,7 @@ mod tests {
             .and(header("authorization", "Bearer a1"))
             .and(body_json(json!({
                 "meeting_title": "Daily",
-                "people": [{"kind": "manual", "email": null, "label": "Marco"}],
+                "people": [{"kind": "manual", "label": "Marco"}],
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "id": "p1",
