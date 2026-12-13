@@ -52,7 +52,7 @@ slint-build = "1.18.1"
 
 [package.metadata.bundle]
 name = "Schisaciaccole"
-identifier = "com.openmove.schisaciaccole"
+identifier = "io.github.justcris654.schisaciaccole"
 icon = ["assets/icon_256.png", "assets/icon_512.png", "assets/icon_128.png"]
 resources = ["assets/arcade_victory.mp3"]
 category = "Utility"
