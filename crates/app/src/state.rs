@@ -7,7 +7,7 @@ use std::rc::Rc;
 use crate::backend::BackendError;
 use crate::editor::{Draft, ParticipantEditor, default_rows, participants_incomplete};
 use crate::login::REAUTH_MESSAGE;
-use chrono::{DateTime, FixedOffset, Local, TimeZone};
+use chrono::{DateTime, FixedOffset, Local, NaiveDate, TimeDelta, TimeZone, Timelike};
 use log::{debug, error, info, warn};
 use schisaciaccole_core::api::{
     Me, Meeting, MeetingPreference, PersonKind, PutPreferenceRequest, error_codes,
@@ -143,6 +143,61 @@ struct OpenEditor {
     notice: &'static str,
 }
 
+/// Last values pushed to Slint. Created only when a window is first rendered.
+#[derive(Default)]
+struct RenderedUi {
+    page: Option<Page>,
+    running: Option<bool>,
+    timer: Option<(i64, bool, bool)>,
+    current_minute: Option<(u32, u32)>,
+    target: Option<Option<DateTime<Local>>>,
+    timer_end: Option<String>,
+    finish_seed: Option<i32>,
+    selected_slot: Option<i32>,
+    signed_in: Option<bool>,
+    account: Option<String>,
+    notice: Option<String>,
+    login_status: Option<String>,
+    login_waiting: Option<bool>,
+    groups_reconnect: Option<bool>,
+    meetings_loading: Option<bool>,
+    meetings_error: Option<String>,
+    turn_available: Option<bool>,
+    turn_view: Option<TurnView>,
+    turn_selected: Option<i32>,
+    turn_minutes: Option<i32>,
+    turn_max_minutes: Option<i32>,
+    turn_speaker: Option<String>,
+    turn_left: Option<(i64, bool, bool)>,
+    turn_can_add: Option<bool>,
+    daily_key: Option<DailyRenderKey>,
+    daily: Option<DailyView>,
+    daily_upcoming: Vec<String>,
+    editor_title: Option<String>,
+    editor_times: Option<(DateTime<FixedOffset>, DateTime<FixedOffset>)>,
+    editor_time_range: Option<String>,
+    editor_minutes: Option<i64>,
+    editor_duration: Option<String>,
+    editor_attendees_warning: Option<bool>,
+    editor_groups_reconnect: Option<bool>,
+    editor_busy: Option<bool>,
+    editor_notice: Option<String>,
+    editor_has_preference: Option<bool>,
+    editor_daily_start: Option<bool>,
+}
+
+/// Allocation-free Daily display key; speaker text is compared against the cached view.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DailyRenderKey {
+    paused: bool,
+    finished: bool,
+    can_add: bool,
+    can_remove: bool,
+    countdown: (i64, bool, bool),
+    share_seconds: i64,
+    upcoming_len: usize,
+}
+
 /// Everything the main window shows, owned by Rust and pushed to Slint by [`AppState::render`].
 pub struct AppState {
     page: Page,
@@ -151,6 +206,7 @@ pub struct AppState {
     /// Editor rows per calendar event id, for the events still listed and the open editor.
     drafts: HashMap<String, Draft>,
     options: Vec<DateTime<Local>>,
+    options_bucket: Option<(NaiveDate, u32, u32, i32)>,
     /// End instant of the slot picked on the manual page; `None` when no slot is picked.
     selected: Option<DateTime<Local>>,
     target: Option<DateTime<Local>>,
@@ -167,6 +223,9 @@ pub struct AppState {
     meetings: Vec<Meeting>,
     /// Meetings shown on the meetings page, in row order: what a click on row `i` selects.
     shown: Vec<Meeting>,
+    /// Usable participant counts in shown-row order, refreshed with drafts and meeting data.
+    shown_counts: Vec<usize>,
+    shown_timing: Vec<MeetingTiming>,
     meetings_model: Rc<VecModel<MeetingRow>>,
     /// True once a fetch succeeded for the current account.
     meetings_loaded: bool,
@@ -197,6 +256,7 @@ pub struct AppState {
     timer_window: bool,
     /// Window geometry before the countdown shape; `None` when it was not changed.
     saved_window: Option<SavedWindow>,
+    rendered: Option<RenderedUi>,
 }
 
 impl AppState {
@@ -207,7 +267,8 @@ impl AppState {
     /// Returns the [`TimeError`] of [`quarter_options`] when the options cannot
     /// be computed (time arithmetic out of range).
     pub fn new() -> Result<Self, TimeError> {
-        let (options, rows) = split_options(quarter_options(&Local::now(), DEFAULT_OPTION_COUNT)?);
+        let now = Local::now();
+        let (options, rows) = split_options(quarter_options(&now, DEFAULT_OPTION_COUNT)?);
 
         Ok(Self {
             page: Page::ManualPage,
@@ -215,6 +276,7 @@ impl AppState {
             editor_model: Rc::new(VecModel::from(Vec::new())),
             drafts: HashMap::new(),
             options,
+            options_bucket: Some(options_bucket(&now)?),
             selected: None,
             target: None,
             timer_ms: 0,
@@ -225,6 +287,8 @@ impl AppState {
             login_waiting: false,
             meetings: Vec::new(),
             shown: Vec::new(),
+            shown_counts: Vec::new(),
+            shown_timing: Vec::new(),
             meetings_model: Rc::new(VecModel::from(Vec::new())),
             meetings_loaded: false,
             meetings_status: MeetingsStatus::Loading,
@@ -242,26 +306,51 @@ impl AppState {
             daily_chips_model: Rc::new(VecModel::from(Vec::new())),
             timer_window: false,
             saved_window: None,
+            rendered: None,
         })
     }
 
-    /// Recomputes the selectable end times from the current time.
+    /// Refreshes selectable end times and meeting timing from one clock reading.
     ///
-    /// On error the error is logged and the previous options and selection are kept. The
-    /// picked slot stays picked while its end instant is still offered and is cleared otherwise.
-    /// The meeting rows are rebuilt too, so meetings that have just ended disappear.
+    /// Unchanged rows are kept. The pick is cleared when no longer offered, even in a cached
+    /// minute. On time-arithmetic errors, the previous options and selection are kept.
     pub fn refresh_options(&mut self) {
-        self.rebuild_meeting_rows();
-        let now = Local::now();
-        debug!("refresh_options at {}", now.format("%H:%M:%S"));
+        self.refresh_options_at(&Local::now());
+    }
 
-        match quarter_options(&now, DEFAULT_OPTION_COUNT) {
+    /// Refreshes at `now`; a shifted minute includes the lead and local UTC offset.
+    ///
+    /// On arithmetic errors, options and selection are kept; meeting timing still refreshes.
+    fn refresh_options_at(&mut self, now: &DateTime<Local>) {
+        self.refresh_meeting_rows(now);
+        debug!("refresh_options at {}", now.format("%H:%M:%S"));
+        let bucket = match options_bucket(now) {
+            Ok(bucket) => bucket,
+            Err(err) => {
+                error!("refresh_options failed, keeping previous options: {err}");
+                return;
+            }
+        };
+        if self.options_bucket == Some(bucket) && !self.options.is_empty() {
+            self.selected = retain_selection(self.selected, &self.options);
+            return;
+        }
+        match quarter_options(now, DEFAULT_OPTION_COUNT) {
             Ok(options) => {
                 let (options, rows) = split_options(options);
                 debug!("refresh_options refreshed {} options", rows.len());
                 self.selected = retain_selection(self.selected, &options);
                 self.options = options;
-                self.options_model.set_vec(rows);
+                self.options_bucket = Some(bucket);
+                if self.options_model.row_count() != rows.len() {
+                    self.options_model.set_vec(rows);
+                } else {
+                    for (position, row) in rows.into_iter().enumerate() {
+                        if self.options_model.row_data(position).as_ref() != Some(&row) {
+                            self.options_model.set_row_data(position, row);
+                        }
+                    }
+                }
             }
             Err(err) => error!("refresh_options failed, keeping previous options: {err}"),
         }
@@ -382,6 +471,16 @@ impl AppState {
         }
     }
 
+    /// Counts usable start names without allocating a name vector.
+    ///
+    /// Without a draft, default editor rows are built; blank and excluded rows do not count.
+    fn start_names_count_for(&self, meeting: &Meeting) -> usize {
+        match self.drafts.get(&meeting.event_id) {
+            Some(draft) => draft.start_names_count(),
+            None => schisaciaccole_core::start_names_count(&default_rows(meeting)),
+        }
+    }
+
     /// Opens the participant editor on the meeting in row `index` and moves to the editor page.
     ///
     /// Purely local: the rows are the draft of the event, created from [`default_rows`] when
@@ -424,7 +523,7 @@ impl AppState {
     pub fn editor_set_label(&mut self, index: i32, label: &str) {
         if let (Some(row), Some(draft)) = (row_index(index), self.editor_draft()) {
             draft.set_label(row, label);
-            self.rebuild_meeting_rows();
+            self.refresh_edited_meeting_row();
         }
     }
 
@@ -434,7 +533,7 @@ impl AppState {
     pub fn editor_set_included(&mut self, index: i32, included: bool) {
         if let (Some(row), Some(draft)) = (row_index(index), self.editor_draft()) {
             draft.set_included(row, included);
-            self.rebuild_meeting_rows();
+            self.refresh_edited_meeting_row();
         }
     }
 
@@ -444,7 +543,7 @@ impl AppState {
     pub fn editor_remove_row(&mut self, index: i32) {
         if let (Some(row), Some(draft)) = (row_index(index), self.editor_draft()) {
             draft.remove_row(row);
-            self.rebuild_meeting_rows();
+            self.refresh_edited_meeting_row();
         }
     }
 
@@ -454,7 +553,7 @@ impl AppState {
     pub fn editor_add_row(&mut self) {
         if let Some(draft) = self.editor_draft() {
             draft.add_manual_row();
-            self.rebuild_meeting_rows();
+            self.refresh_edited_meeting_row();
         }
     }
 
@@ -469,7 +568,7 @@ impl AppState {
         let meeting = open.editor.meeting().clone();
         if let Some(draft) = self.drafts.get_mut(&meeting.event_id) {
             draft.reset(&meeting);
-            self.rebuild_meeting_rows();
+            self.refresh_edited_meeting_row();
         }
     }
 
@@ -875,7 +974,7 @@ impl AppState {
             &Local::now().fixed_offset(),
             &Local,
             self.daily_choices.get(&meeting.event_id).copied(),
-            self.start_names_for(meeting).len(),
+            self.shown_counts.get(position).copied().unwrap_or_default(),
         );
         self.meetings_model.set_row_data(position, row);
     }
@@ -931,6 +1030,9 @@ impl AppState {
         self.turn_minutes = DEFAULT_TURN_MINUTES;
         self.turn = None;
         self.daily = None;
+        if let Some(rendered) = self.rendered.as_mut() {
+            rendered.daily_key = None;
+        }
     }
 
     /// Current time and countdown end in milliseconds; `None` without a running countdown.
@@ -1061,20 +1163,47 @@ impl AppState {
         self.drafts.clear();
         self.meetings.clear();
         self.shown.clear();
+        self.shown_counts.clear();
+        self.shown_timing.clear();
         self.meetings_model.set_vec(Vec::new());
         self.meetings_loaded = false;
         self.meetings_status = MeetingsStatus::Loading;
     }
 
-    /// Pushes the turn view, the settings and the running turn to `window`.
-    fn render_turns(&mut self, window: &MainWindow) {
-        let (now_ms, end_ms) = self.turn_clock().unwrap_or((0, 0));
-        window.set_turn_available(self.turns_available());
-        window.set_turn_view(self.turn_view);
-        window.set_turn_selected(i32::try_from(self.turn_selected).unwrap_or(0));
-        window.set_turn_minutes(i32::try_from(self.turn_minutes).unwrap_or(i32::MAX));
+    /// Pushes changed turn fields only. Without a target the turn clock is zero, as on startup.
+    fn render_turns(
+        &mut self,
+        window: &MainWindow,
+        rendered: &mut RenderedUi,
+        now: &DateTime<Local>,
+    ) {
+        let (now_ms, end_ms) = self.target.map_or((0, 0), |end| {
+            (now.timestamp_millis(), end.timestamp_millis())
+        });
+        set_changed(
+            &mut rendered.turn_available,
+            self.turns_available(),
+            |value| window.set_turn_available(value),
+        );
+        set_changed(&mut rendered.turn_view, self.turn_view, |value| {
+            window.set_turn_view(value)
+        });
+        set_changed(
+            &mut rendered.turn_selected,
+            i32::try_from(self.turn_selected).unwrap_or(0),
+            |value| window.set_turn_selected(value),
+        );
+        set_changed(
+            &mut rendered.turn_minutes,
+            i32::try_from(self.turn_minutes).unwrap_or(i32::MAX),
+            |value| window.set_turn_minutes(value),
+        );
         let max = max_turn_minutes(now_ms, end_ms);
-        window.set_turn_max_minutes(i32::try_from(max).unwrap_or(i32::MAX));
+        set_changed(
+            &mut rendered.turn_max_minutes,
+            i32::try_from(max).unwrap_or(i32::MAX),
+            |value| window.set_turn_max_minutes(value),
+        );
         let (name, left, can_add) = match &self.turn {
             Some(turn) => (
                 turn.name(),
@@ -1083,41 +1212,99 @@ impl AppState {
             ),
             None => ("", 0, false),
         };
-        window.set_turn_speaker(name.into());
-        window.set_turn_left(left);
-        window.set_turn_can_add(can_add);
-        self.render_daily(window, now_ms);
+        set_changed_text(&mut rendered.turn_speaker, name, |value| {
+            window.set_turn_speaker(value)
+        });
+        set_changed(
+            &mut rendered.turn_left,
+            countdown_display_key(left, 60_000),
+            |_| window.set_turn_left(left),
+        );
+        set_changed(&mut rendered.turn_can_add, can_add, |value| {
+            window.set_turn_can_add(value)
+        });
+        self.render_daily(window, rendered, now_ms);
     }
 
-    /// Pushes the Daily screen to `window`; without a round everything is empty.
-    fn render_daily(&mut self, window: &MainWindow, now_ms: i64) {
-        let view = match &self.daily {
-            Some(round) => daily_view(round, now_ms),
-            None => DailyView {
-                name: String::new(),
-                short_name: String::new(),
-                left_ms: 0,
-                paused: false,
-                finished: false,
-                can_add: false,
-                can_remove: false,
-                chips: Vec::new(),
-                remaining: String::new(),
-            },
+    /// Builds the Daily view only after a visible change, including subsecond color thresholds.
+    /// An absent round pushes its empty state once; replacing a round invalidates its key.
+    fn render_daily(&mut self, window: &MainWindow, rendered: &mut RenderedUi, now_ms: i64) {
+        let (key, view) = match &self.daily {
+            Some(round) => {
+                let key = DailyRenderKey {
+                    paused: round.is_paused(),
+                    finished: round.is_finished(),
+                    can_add: round.can_add(now_ms),
+                    can_remove: round.can_remove(now_ms),
+                    countdown: countdown_display_key(round.current_left_ms(now_ms), 30_000),
+                    share_seconds: rounded_seconds(round.share_ms()),
+                    upcoming_len: round.upcoming().len(),
+                };
+                let name = round.current().unwrap_or(DAILY_FINISHED_NAME);
+                if rendered.daily_key == Some(key)
+                    && rendered.daily_upcoming.as_slice() == round.upcoming()
+                    && rendered
+                        .daily
+                        .as_ref()
+                        .is_some_and(|view| view.name == name)
+                {
+                    return;
+                }
+                (Some(key), daily_view(round, now_ms))
+            }
+            None => {
+                if rendered.daily_key.is_none()
+                    && rendered
+                        .daily
+                        .as_ref()
+                        .is_some_and(|view| view.name.is_empty())
+                {
+                    return;
+                }
+                (None, DailyView::default())
+            }
         };
-        window.set_daily_name(view.name.as_str().into());
-        window.set_daily_short_name(view.short_name.as_str().into());
-        window.set_daily_left(view.left_ms);
-        window.set_daily_paused(view.paused);
-        window.set_daily_finished(view.finished);
-        window.set_daily_can_add(view.can_add);
-        window.set_daily_can_remove(view.can_remove);
-        window.set_daily_remaining(view.remaining.as_str().into());
+        let previous = rendered.daily.as_ref();
+        if previous.is_none_or(|old| old.name != view.name) {
+            window.set_daily_name(view.name.as_str().into());
+        }
+        if previous.is_none_or(|old| old.short_name != view.short_name) {
+            window.set_daily_short_name(view.short_name.as_str().into());
+        }
+        if previous.is_none_or(|old| {
+            countdown_display_key(old.left_ms, 30_000)
+                != countdown_display_key(view.left_ms, 30_000)
+        }) {
+            window.set_daily_left(view.left_ms);
+        }
+        if previous.is_none_or(|old| old.paused != view.paused) {
+            window.set_daily_paused(view.paused);
+        }
+        if previous.is_none_or(|old| old.finished != view.finished) {
+            window.set_daily_finished(view.finished);
+        }
+        if previous.is_none_or(|old| old.can_add != view.can_add) {
+            window.set_daily_can_add(view.can_add);
+        }
+        if previous.is_none_or(|old| old.can_remove != view.can_remove) {
+            window.set_daily_can_remove(view.can_remove);
+        }
+        if previous.is_none_or(|old| old.remaining != view.remaining) {
+            window.set_daily_remaining(view.remaining.as_str().into());
+        }
         if self.daily_chips != view.chips {
             let rows: Vec<SharedString> =
                 view.chips.iter().map(|chip| chip.as_str().into()).collect();
             self.daily_chips_model.set_vec(rows);
-            self.daily_chips = view.chips;
+            self.daily_chips.clone_from(&view.chips);
+        }
+        rendered.daily_key = key;
+        rendered.daily = Some(view);
+        rendered.daily_upcoming.clear();
+        if let Some(round) = &self.daily {
+            rendered
+                .daily_upcoming
+                .extend(round.upcoming().iter().cloned());
         }
     }
 
@@ -1187,24 +1374,118 @@ impl AppState {
         }
     }
 
-    /// Rebuilds the shown meetings and their rows from the received ones and the current time.
+    /// Rebuilds shown meetings, participant counts and timing after meeting data changes.
+    ///
+    /// Ended meetings are omitted; an empty input clears every row cache.
     fn rebuild_meeting_rows(&mut self) {
-        let now = Local::now();
-        let shown = visible_meetings(&self.meetings, &now.fixed_offset());
+        self.rebuild_meeting_rows_at(&Local::now());
+    }
+
+    /// Rebuilds every row at the supplied instant, including when a periodic refresh changes
+    /// visibility. Empty lists clear the model and both row caches.
+    fn rebuild_meeting_rows_at(&mut self, now: &DateTime<Local>) {
+        let now = now.fixed_offset();
+        let shown = visible_meetings(&self.meetings, &now);
         let mut rows = Vec::with_capacity(shown.len());
+        let mut counts = Vec::with_capacity(shown.len());
+        let mut timing = Vec::with_capacity(shown.len());
         for meeting in &shown {
             let choice = self.daily_choices.get(&meeting.event_id).copied();
-            let people = self.start_names_for(meeting).len();
-            rows.push(meeting_row(
-                meeting,
-                &now.fixed_offset(),
-                &Local,
-                choice,
-                people,
-            ));
+            let people = self.start_names_count_for(meeting);
+            rows.push(meeting_row(meeting, &now, &Local, choice, people));
+            counts.push(people);
+            timing.push(meeting_timing(meeting, &now));
         }
         self.shown = shown;
+        self.shown_counts = counts;
+        self.shown_timing = timing;
         self.meetings_model.set_vec(rows);
+    }
+
+    /// Refreshes only changed timing, without cloning meetings or rebuilding participant rows.
+    ///
+    /// Visibility changes trigger a full rebuild. Loaded meeting data always rebuilds immediately,
+    /// so equal visible counts, no ended shown rows and sorted shown keys preserve event order.
+    /// A backwards clock jump can make an omitted meeting visible again and also rebuilds.
+    fn refresh_meeting_rows(&mut self, now: &DateTime<Local>) {
+        let fixed = now.fixed_offset();
+        let visible_count = self
+            .meetings
+            .iter()
+            .filter(|meeting| meeting.end > fixed)
+            .count();
+        let same_visible = visible_count == self.shown.len()
+            && self.shown.iter().all(|meeting| meeting.end > fixed)
+            && self.shown.windows(2).all(|pair| match pair {
+                [left, right] => {
+                    (!is_in_progress(left, &fixed), left.start)
+                        <= (!is_in_progress(right, &fixed), right.start)
+                }
+                _ => true,
+            });
+        if !same_visible {
+            self.rebuild_meeting_rows_at(now);
+            return;
+        }
+        for (position, (meeting, timing)) in
+            self.shown.iter().zip(&mut self.shown_timing).enumerate()
+        {
+            let next = meeting_timing(meeting, &fixed);
+            if *timing == next {
+                continue;
+            }
+            *timing = next;
+            if let (Some(count), Some(mut row)) = (
+                self.shown_counts.get(position),
+                self.meetings_model.row_data(position),
+            ) {
+                row.meta = meeting_meta(meeting, &fixed, *count).into();
+                row.in_progress = next.in_progress;
+                self.meetings_model.set_row_data(position, row);
+            }
+        }
+    }
+
+    /// Updates the edited meeting's count only when its usable draft names changed.
+    ///
+    /// Missing editors, drafts or shown rows are ignored, including an editor kept after its
+    /// event disappears. Renaming a usable row leaves the meeting model untouched.
+    fn refresh_edited_meeting_row(&mut self) {
+        let Some(open) = self.editor.as_ref() else {
+            return;
+        };
+        let event_id = open.editor.event_id();
+        let Some(position) = self
+            .shown
+            .iter()
+            .position(|meeting| meeting.event_id == event_id)
+        else {
+            return;
+        };
+        let Some(draft) = self.drafts.get(event_id) else {
+            return;
+        };
+        let count = draft.start_names_count();
+        let Some(previous) = self.shown_counts.get_mut(position) else {
+            return;
+        };
+        if *previous == count {
+            return;
+        }
+        *previous = count;
+        if let (Some(meeting), Some(mut row)) = (
+            self.shown.get(position),
+            self.meetings_model.row_data(position),
+        ) {
+            let now = Local::now().fixed_offset();
+            let timing = meeting_timing(meeting, &now);
+            row.meta = meeting_meta(meeting, &now, count).into();
+            row.in_progress = timing.in_progress;
+            if let Some(previous) = self.shown_timing.get_mut(position) {
+                *previous = timing;
+            }
+            self.meetings_model.set_row_data(position, row);
+        }
     }
 
     /// Moves to the loading page shown while the saved session is checked.
@@ -1304,9 +1585,11 @@ impl AppState {
 
     /// Pushes the editor header, rows and status to `window`. Without an editor the
     /// rows are emptied and the other editor properties are left as they are (not shown).
-    fn render_editor(&self, window: &MainWindow) {
+    fn render_editor(&self, window: &MainWindow, rendered: &mut RenderedUi) {
         let Some(open) = self.editor.as_ref() else {
-            sync_editor_rows(&self.editor_model, &[]);
+            if self.editor_model.row_count() > 0 {
+                self.editor_model.set_vec(Vec::new());
+            }
             return;
         };
         let editor = &open.editor;
@@ -1316,15 +1599,53 @@ impl AppState {
             .get(&meeting.event_id)
             .map_or(&[][..], Draft::rows);
         sync_editor_rows(&self.editor_model, rows);
-        window.set_editor_title(meeting.title.as_str().into());
-        window.set_editor_time_range(time_range(meeting, &Local).into());
-        window.set_editor_duration(format!("Durata {} min", editor.duration_minutes()).into());
-        window.set_editor_attendees_warning(participants_incomplete(meeting));
-        window.set_editor_groups_reconnect(meeting.participant_resolution.reauthorization_required);
-        window.set_editor_busy(open.busy);
-        window.set_editor_notice(open.notice.into());
-        window.set_editor_has_preference(meeting.preference.is_some());
-        window.set_editor_daily_start(self.daily_on(meeting));
+        set_changed_text(&mut rendered.editor_title, &meeting.title, |value| {
+            window.set_editor_title(value)
+        });
+        let times = (meeting.start, meeting.end);
+        if rendered.editor_times != Some(times) {
+            set_changed_text(
+                &mut rendered.editor_time_range,
+                &time_range(meeting, &Local),
+                |value| window.set_editor_time_range(value),
+            );
+            rendered.editor_times = Some(times);
+        }
+        let minutes = editor.duration_minutes();
+        if rendered.editor_minutes != Some(minutes) {
+            set_changed_text(
+                &mut rendered.editor_duration,
+                &format!("Durata {minutes} min"),
+                |value| window.set_editor_duration(value),
+            );
+            rendered.editor_minutes = Some(minutes);
+        }
+        set_changed(
+            &mut rendered.editor_attendees_warning,
+            participants_incomplete(meeting),
+            |value| window.set_editor_attendees_warning(value),
+        );
+        set_changed(
+            &mut rendered.editor_groups_reconnect,
+            meeting.participant_resolution.reauthorization_required,
+            |value| window.set_editor_groups_reconnect(value),
+        );
+        set_changed(&mut rendered.editor_busy, open.busy, |value| {
+            window.set_editor_busy(value)
+        });
+        set_changed_text(&mut rendered.editor_notice, open.notice, |value| {
+            window.set_editor_notice(value)
+        });
+        set_changed(
+            &mut rendered.editor_has_preference,
+            meeting.preference.is_some(),
+            |value| window.set_editor_has_preference(value),
+        );
+        set_changed(
+            &mut rendered.editor_daily_start,
+            self.daily_on(meeting),
+            |value| window.set_editor_daily_start(value),
+        );
     }
 
     /// Binds the shared participant names model to `window`; call once after creating the window.
@@ -1337,31 +1658,105 @@ impl AppState {
     /// window shape to the page (see [`window_step`]).
     pub fn render(&mut self, window: &MainWindow) {
         self.sync_window(window);
-        window.set_page(self.page);
-        window.set_running_state(self.target.is_some());
-        window.set_timer_time(self.timer_ms);
-        window.set_current_time(Local::now().format("%H:%M").to_string().into());
-        let end = self
-            .target
-            .map_or_else(String::new, |target| target.format("%H:%M").to_string());
-        window.set_timer_end(end.into());
-        window.set_finish_seed(self.finish_seed);
-        self.render_turns(window);
-        self.render_editor(window);
-        window.set_selected_slot(self.selected_index());
-        window.set_signed_in(self.account.is_some());
-        window.set_account_name(self.account.as_deref().unwrap_or_default().into());
-        window.set_notice(self.notice.into());
-        window.set_login_status(self.login_status.into());
-        window.set_login_waiting(self.login_waiting);
-        window.set_groups_reconnect(self.groups_reconnect_required());
-        window.set_meetings_loading(self.meetings_status == MeetingsStatus::Loading);
+        let now = Local::now();
+        let mut rendered = self.rendered.take().unwrap_or_default();
+        set_changed(&mut rendered.page, self.page, |value| {
+            window.set_page(value)
+        });
+        set_changed(&mut rendered.running, self.target.is_some(), |value| {
+            window.set_running_state(value)
+        });
+        set_changed(
+            &mut rendered.timer,
+            countdown_display_key(self.timer_ms, 150_000),
+            |_| window.set_timer_time(self.timer_ms),
+        );
+        let minute = (now.hour(), now.minute());
+        if rendered.current_minute != Some(minute) {
+            window.set_current_time(now.format("%H:%M").to_string().into());
+            rendered.current_minute = Some(minute);
+        }
+        if rendered.target != Some(self.target) {
+            let end = self
+                .target
+                .map_or_else(String::new, |target| target.format("%H:%M").to_string());
+            set_changed_text(&mut rendered.timer_end, &end, |value| {
+                window.set_timer_end(value)
+            });
+            rendered.target = Some(self.target);
+        }
+        set_changed(&mut rendered.finish_seed, self.finish_seed, |value| {
+            window.set_finish_seed(value)
+        });
+        self.render_turns(window, &mut rendered, &now);
+        self.render_editor(window, &mut rendered);
+        set_changed(
+            &mut rendered.selected_slot,
+            self.selected_index(),
+            |value| window.set_selected_slot(value),
+        );
+        set_changed(&mut rendered.signed_in, self.account.is_some(), |value| {
+            window.set_signed_in(value)
+        });
+        set_changed_text(
+            &mut rendered.account,
+            self.account.as_deref().unwrap_or_default(),
+            |value| window.set_account_name(value),
+        );
+        set_changed_text(&mut rendered.notice, self.notice, |value| {
+            window.set_notice(value)
+        });
+        set_changed_text(&mut rendered.login_status, self.login_status, |value| {
+            window.set_login_status(value)
+        });
+        set_changed(&mut rendered.login_waiting, self.login_waiting, |value| {
+            window.set_login_waiting(value)
+        });
+        set_changed(
+            &mut rendered.groups_reconnect,
+            self.groups_reconnect_required(),
+            |value| window.set_groups_reconnect(value),
+        );
+        set_changed(
+            &mut rendered.meetings_loading,
+            self.meetings_status == MeetingsStatus::Loading,
+            |value| window.set_meetings_loading(value),
+        );
         let error = match self.meetings_status {
             MeetingsStatus::Failed(message) => message,
             MeetingsStatus::Loading | MeetingsStatus::Ready => "",
         };
-        window.set_meetings_error(error.into());
+        set_changed_text(&mut rendered.meetings_error, error, |value| {
+            window.set_meetings_error(value)
+        });
+        self.rendered = Some(rendered);
     }
+}
+
+/// Pushes a copyable property on its first render and subsequent changes only.
+/// Equal values leave both the cache and the UI untouched.
+fn set_changed<T: Copy + PartialEq>(previous: &mut Option<T>, value: T, set: impl FnOnce(T)) {
+    if *previous != Some(value) {
+        set(value);
+        *previous = Some(value);
+    }
+}
+
+/// Pushes changed text without allocating strings for unchanged values.
+/// Empty text is pushed on first render, just like nonempty text.
+fn set_changed_text(previous: &mut Option<String>, value: &str, set: impl FnOnce(SharedString)) {
+    if previous.as_deref() != Some(value) {
+        set(value.into());
+        *previous = Some(value.to_string());
+    }
+}
+
+/// Displayed ceiling seconds and exact expired/warning color states.
+/// Negative times display zero; threshold flags still use the original milliseconds.
+fn countdown_display_key(ms: i64, warn_ms: i64) -> (i64, bool, bool) {
+    let positive = ms.max(0);
+    let seconds = positive / 1000 + i64::from(positive % 1000 != 0);
+    (seconds, ms <= 0, ms < warn_ms)
 }
 
 /// Converts a negative row index from the UI into `None` (logged).
@@ -1401,9 +1796,14 @@ fn sync_editor_rows(model: &VecModel<EditorRow>, entries: &[EditorEntry]) {
         return;
     }
     for (position, entry) in entries.iter().enumerate() {
-        let row = editor_row(entry);
-        if model.row_data(position).as_ref() != Some(&row) {
-            model.set_row_data(position, row);
+        let unchanged = model.row_data(position).is_some_and(|row| {
+            row.label.as_str() == entry.label.as_str()
+                && row.included == entry.included
+                && row.attendee == (entry.kind == PersonKind::Attendee)
+                && row.email.as_str() == entry.email.as_deref().unwrap_or_default()
+        });
+        if !unchanged {
+            model.set_row_data(position, editor_row(entry));
         }
     }
 }
@@ -1442,6 +1842,44 @@ fn account_label(me: &Me) -> String {
     match me.display_name.as_deref().map(str::trim) {
         Some(name) if !name.is_empty() => name.to_string(),
         _ => me.email.clone(),
+    }
+}
+
+/// Minute bucket used by quarter options after applying their lead.
+///
+/// # Errors
+/// Returns [`TimeError::Overflow`] when adding the lead exceeds the date range.
+fn options_bucket(now: &DateTime<Local>) -> Result<(NaiveDate, u32, u32, i32), TimeError> {
+    let shifted = now
+        .checked_add_signed(TimeDelta::seconds(schisaciaccole_core::LEAD_SECONDS))
+        .ok_or(TimeError::Overflow)?;
+    Ok((
+        shifted.date_naive(),
+        shifted.hour(),
+        shifted.minute(),
+        shifted.offset().local_minus_utc(),
+    ))
+}
+
+/// Timing that changes a meeting row; in-progress rows have no start countdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MeetingTiming {
+    in_progress: bool,
+    starts_in_minutes: i64,
+}
+
+/// Extracts visible timing without allocations. Future starts round up to at least one minute;
+/// in-progress starts use zero because their meta text contains no start countdown.
+fn meeting_timing(meeting: &Meeting, now: &DateTime<FixedOffset>) -> MeetingTiming {
+    let in_progress = is_in_progress(meeting, now);
+    let seconds = meeting.start.signed_duration_since(*now).num_seconds();
+    MeetingTiming {
+        in_progress,
+        starts_in_minutes: if in_progress {
+            0
+        } else {
+            seconds.saturating_add(59).div_euclid(60).max(1)
+        },
     }
 }
 
@@ -1520,7 +1958,7 @@ fn random_u64() -> u64 {
 }
 
 /// What the Daily screen shows for a round at one instant.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct DailyView {
     /// Full name of the speaker, or the finished text.
     name: String,
@@ -1575,8 +2013,15 @@ fn daily_view(round: &DailyRound, now_ms: i64) -> DailyView {
 
 /// Formats milliseconds as `MM:SS` rounded to the nearest second; minutes can pass 59.
 fn format_minutes_seconds(ms: i64) -> String {
-    let total = (ms.max(0) + 500) / 1000;
+    let total = rounded_seconds(ms);
     format!("{:02}:{:02}", total / 60, total % 60)
+}
+
+/// Rounds nonnegative milliseconds to the nearest second, with half-seconds rounding up.
+/// Negative values give zero; splitting quotient and remainder avoids overflow at `i64::MAX`.
+fn rounded_seconds(ms: i64) -> i64 {
+    let ms = ms.max(0);
+    ms / 1000 + i64::from(ms % 1000 >= 500)
 }
 
 /// Builds the row of `meeting`: times in `tz` as `HH:MM–HH:MM`, the title, the meta line (see
@@ -1695,6 +2140,42 @@ pub mod tests {
     use schisaciaccole_core::api::{Attendee, PreferencePerson, ResponseStatus};
     use schisaciaccole_core::participants;
     use slint::Model;
+
+    #[derive(Default)]
+    struct ModelChanges {
+        rows: std::cell::RefCell<Vec<usize>>,
+        resets: std::cell::Cell<usize>,
+    }
+
+    impl i_slint_core::model::ModelChangeListener for ModelChanges {
+        fn row_changed(self: std::pin::Pin<&Self>, row: usize) {
+            self.rows.borrow_mut().push(row);
+        }
+
+        fn row_added(self: std::pin::Pin<&Self>, _index: usize, _count: usize) {
+            self.resets.set(self.resets.get() + 1);
+        }
+
+        fn row_removed(self: std::pin::Pin<&Self>, _index: usize, _count: usize) {
+            self.resets.set(self.resets.get() + 1);
+        }
+
+        fn reset(self: std::pin::Pin<&Self>) {
+            self.resets.set(self.resets.get() + 1);
+        }
+    }
+
+    fn observe_model<T: Clone + 'static>(
+        model: &VecModel<T>,
+    ) -> std::pin::Pin<Box<i_slint_core::model::ModelChangeListenerContainer<ModelChanges>>> {
+        let changes = Box::pin(i_slint_core::model::ModelChangeListenerContainer::new(
+            ModelChanges::default(),
+        ));
+        model
+            .model_tracker()
+            .attach_peer(changes.as_ref().model_peer());
+        changes
+    }
 
     /// Meeting without attendees, resolution flags or preference.
     pub fn blank_meeting(
@@ -2067,6 +2548,100 @@ pub mod tests {
 
         assert_eq!(state.selected, None);
         assert_eq!(state.selected_index(), -1);
+    }
+
+    #[test]
+    fn same_minute_refresh_preserves_models_and_clears_an_unoffered_pick() {
+        let now = utc(9, 7).with_timezone(&Local);
+        let mut state = sample_state();
+        state.meetings = vec![meeting("Planning", at(9, 0), at(10, 0))];
+        state.rebuild_meeting_rows_at(&now);
+        state.refresh_options_at(&now);
+        state.selected = Some(now - TimeDelta::minutes(30));
+        let options = observe_model(state.options_model.as_ref());
+        let meetings = observe_model(state.meetings_model.as_ref());
+        let shown = state.shown.as_ptr();
+
+        state.refresh_options_at(&(now + TimeDelta::seconds(3)));
+
+        assert_eq!(state.selected, None);
+        assert_eq!(state.shown.as_ptr(), shown);
+        assert_eq!(options.resets.get(), 0);
+        assert!(options.rows.borrow().is_empty());
+        assert_eq!(meetings.resets.get(), 0);
+        assert!(meetings.rows.borrow().is_empty());
+    }
+
+    #[test]
+    fn option_refresh_advances_at_the_lead_threshold_without_resetting_rows() {
+        let now = utc(9, 14).with_timezone(&Local);
+        let mut state = sample_state();
+        state.refresh_options_at(&(now + TimeDelta::seconds(54)));
+        state.select_slot(0);
+        let previous = state.options[0];
+        let options = observe_model(state.options_model.as_ref());
+
+        state.refresh_options_at(&(now + TimeDelta::seconds(55)));
+
+        assert_eq!(state.options[0], previous + TimeDelta::minutes(15));
+        assert_eq!(state.selected, None);
+        assert_eq!(options.resets.get(), 0);
+        assert_eq!(
+            *options.rows.borrow(),
+            (0..DEFAULT_OPTION_COUNT).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn meeting_refresh_changes_only_timing_rows_until_a_meeting_ends() {
+        let now = utc(9, 0).with_timezone(&Local);
+        let mut state = sample_state();
+        state.meetings = vec![
+            meeting("Running", at(8, 0), at(10, 0)),
+            meeting("Future", at(9, 2), at(11, 0)),
+        ];
+        state.rebuild_meeting_rows_at(&now);
+        let changes = observe_model(state.meetings_model.as_ref());
+        let shown = state.shown.as_ptr();
+
+        state.refresh_meeting_rows(&(now + TimeDelta::minutes(1)));
+        state.refresh_meeting_rows(&(now + TimeDelta::minutes(2)));
+
+        assert_eq!(state.shown.as_ptr(), shown);
+        assert_eq!(changes.resets.get(), 0);
+        assert_eq!(*changes.rows.borrow(), vec![1, 1]);
+        assert!(row(&state, 1).in_progress);
+        assert_eq!(state.shown_counts, vec![0, 0]);
+
+        state.refresh_meeting_rows(&(now + TimeDelta::hours(1)));
+
+        assert_eq!(changes.resets.get(), 1);
+        assert_eq!(state.shown.len(), 1);
+        assert_eq!(state.shown[0].event_id, "Future");
+        assert_eq!(state.shown_counts, vec![0]);
+    }
+
+    #[test]
+    fn countdown_display_key_preserves_digit_and_color_boundaries() {
+        for warn_ms in [30_000, 60_000, 150_000] {
+            assert_eq!(countdown_display_key(-1, warn_ms), (0, true, true));
+            assert_eq!(countdown_display_key(0, warn_ms), (0, true, true));
+            assert_eq!(countdown_display_key(1, warn_ms), (1, false, true));
+            assert_eq!(countdown_display_key(1000, warn_ms), (1, false, true));
+            assert_eq!(countdown_display_key(1001, warn_ms), (2, false, true));
+            assert_eq!(
+                countdown_display_key(warn_ms - 1, warn_ms),
+                (warn_ms / 1000, false, true)
+            );
+            assert_eq!(
+                countdown_display_key(warn_ms, warn_ms),
+                (warn_ms / 1000, false, false)
+            );
+        }
+        assert_eq!(
+            countdown_display_key(i64::MAX, 60_000),
+            (i64::MAX / 1000 + 1, false, false)
+        );
     }
 
     #[test]
@@ -3135,6 +3710,36 @@ pub mod tests {
             draft_labels(&state, "Planning"),
             vec!["Anna", "Bob", "Marco"]
         );
+    }
+
+    #[test]
+    fn editor_updates_only_its_meeting_row_when_the_usable_count_changes() {
+        let mut state = state_with(vec![
+            talk("Planning", &["Ann", "Bob"]),
+            talk("Review", &["Carl"]),
+        ]);
+        state.open_editor(0);
+        let changes = observe_model(state.meetings_model.as_ref());
+        let other = row(&state, 1);
+        let shown = state.shown.as_ptr();
+
+        state.editor_set_label(0, "Anna");
+        state.editor_add_row();
+        state.editor_set_label(2, "   ");
+
+        assert!(changes.rows.borrow().is_empty());
+        assert_eq!(changes.resets.get(), 0);
+        assert_eq!(state.shown_counts, vec![2, 1]);
+
+        state.editor_set_label(2, "Marco");
+        assert_eq!(state.shown_counts, vec![3, 1]);
+        state.editor_set_included(0, false);
+        assert_eq!(state.shown_counts, vec![2, 1]);
+        assert_eq!(*changes.rows.borrow(), vec![0, 0]);
+        assert_eq!(changes.resets.get(), 0);
+        assert_eq!(state.shown.as_ptr(), shown);
+        assert_eq!(row(&state, 1), other);
+        assert!(row(&state, 0).meta.ends_with("2 partecipanti"));
     }
 
     #[test]
