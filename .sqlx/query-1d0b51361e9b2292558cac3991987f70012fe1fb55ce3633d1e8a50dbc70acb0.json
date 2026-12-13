@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.id, m.meeting_key, m.meeting_title,\n                  p.kind AS \"kind?\", p.attendee_email AS \"attendee_email?\",\n                  p.label AS \"label?\"\n           FROM meeting_preferences m\n           LEFT JOIN meeting_preference_people p ON p.preference_id = m.id\n           WHERE m.user_id = $1 AND m.meeting_key = ANY($2)\n           ORDER BY m.id, p.position",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "meeting_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "meeting_title",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "kind?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "attendee_email?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "label?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "1d0b51361e9b2292558cac3991987f70012fe1fb55ce3633d1e8a50dbc70acb0"
+}

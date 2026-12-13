@@ -307,22 +307,16 @@ pub async fn refresh(
         body.map_err(|rejection| ApiFailure::InvalidRequest(rejection.body_text()))?;
     let now = Utc::now();
     let old_hash = crypto::sha256(request.refresh_token.as_bytes());
-    let session = store::find_active_session_by_hash(&state.pool, &old_hash, now)
-        .await?
-        .ok_or(ApiFailure::Unauthorized)?;
-
     let refresh_token = crypto::random_token()?;
-    let rotated = store::rotate_session(
+    let session = store::rotate_active_session_by_hash(
         &state.pool,
-        session.id,
         &old_hash,
         &crypto::sha256(refresh_token.as_bytes()),
         session_expiry(now)?,
+        now,
     )
-    .await?;
-    if !rotated {
-        return Err(ApiFailure::Unauthorized);
-    }
+    .await?
+    .ok_or(ApiFailure::Unauthorized)?;
     token_response(
         &state.config,
         session.user_id,

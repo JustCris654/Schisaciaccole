@@ -5,7 +5,7 @@
 //! a PostgreSQL reachable through `DATABASE_URL`: `#[sqlx::test]` creates a
 //! throwaway database per test and applies the migrations.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use schisaciaccole_core::api::{MeetingPreference, PersonKind, PreferencePerson};
@@ -23,6 +23,15 @@ pub struct User {
     pub email: String,
     /// Name from the last login, if Google provided one.
     pub display_name: Option<String>,
+}
+
+/// A user's email and optional space-separated Google grant scopes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UserGoogleGrant {
+    /// Email address from the last login.
+    pub email: String,
+    /// Granted scopes, or `None` when no Google credentials are stored.
+    pub scopes: Option<String>,
 }
 
 /// Encrypted Google refresh token of a user.
@@ -87,6 +96,30 @@ pub async fn find_user(pool: &PgPool, id: Uuid) -> Result<Option<User>, sqlx::Er
         User,
         "SELECT id, google_sub, email, display_name FROM users WHERE id = $1",
         id,
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+/// Loads a user's email and Google grant in one snapshot.
+///
+/// Returns `Ok(None)` when the user does not exist. A user without Google
+/// credentials has `scopes: None`.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub(crate) async fn user_google_grant(
+    pool: &PgPool,
+    user_id: Uuid,
+) -> Result<Option<UserGoogleGrant>, sqlx::Error> {
+    sqlx::query_as!(
+        UserGoogleGrant,
+        r#"SELECT u.email, g.scopes AS "scopes?"
+           FROM users u
+           LEFT JOIN google_credentials g ON g.user_id = u.id
+           WHERE u.id = $1"#,
+        user_id,
     )
     .fetch_optional(pool)
     .await
@@ -258,36 +291,36 @@ pub async fn find_active_session_by_id(
     .await
 }
 
-/// Replaces the refresh token hash and expiry of a session, atomically.
+/// Rotates the session matching `old_hash` and returns its updated identity.
 ///
-/// The update applies only if the session is not revoked and still stores
-/// `old_hash`, so of two concurrent refreshes with the same token only one
-/// returns `true`. Expiry is not checked: the caller does it through
-/// [`find_active_session_by_hash`].
+/// Returns `Ok(None)` for unknown, revoked, expired or already rotated tokens.
+/// A token expiring exactly at `now` is expired. Concurrent uses of the same
+/// old token can succeed only once.
 ///
 /// # Errors
 ///
-/// Returns `Err` when the query fails, including when `new_hash` is already
-/// used by another session. Returns `Ok(false)` when the session does not
-/// exist, is revoked, or no longer has `old_hash`.
-pub async fn rotate_session(
+/// Returns an error when the query fails, including a `new_hash` already used
+/// by another session.
+pub async fn rotate_active_session_by_hash(
     pool: &PgPool,
-    session_id: Uuid,
     old_hash: &[u8],
     new_hash: &[u8],
     new_expires_at: DateTime<Utc>,
-) -> Result<bool, sqlx::Error> {
-    let result = sqlx::query!(
-        "UPDATE app_sessions SET refresh_token_hash = $3, expires_at = $4
-         WHERE id = $1 AND refresh_token_hash = $2 AND revoked_at IS NULL",
-        session_id,
+    now: DateTime<Utc>,
+) -> Result<Option<Session>, sqlx::Error> {
+    sqlx::query_as!(
+        Session,
+        "UPDATE app_sessions
+         SET refresh_token_hash = $2, expires_at = $3
+         WHERE refresh_token_hash = $1 AND revoked_at IS NULL AND expires_at > $4
+         RETURNING id, user_id, expires_at",
         old_hash,
         new_hash,
         new_expires_at,
+        now,
     )
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected() == 1)
+    .fetch_optional(pool)
+    .await
 }
 
 /// Revokes a session by id, keeping the first revocation time.
@@ -431,8 +464,8 @@ pub async fn upsert_preference(
 /// Loads the preferences of `user_id` whose meeting key is in `keys`, by
 /// meeting key. People are ordered by position.
 ///
-/// Keys without a preference are absent from the map. An empty `keys`
-/// returns an empty map without querying.
+/// Keys without a preference are absent from the map. Duplicate keys are
+/// queried once. Empty `keys` returns an empty map without querying.
 ///
 /// # Errors
 ///
@@ -447,53 +480,48 @@ pub async fn preferences_by_keys(
     if keys.is_empty() {
         return Ok(HashMap::new());
     }
-    let preferences = sqlx::query!(
-        "SELECT id, meeting_key, meeting_title FROM meeting_preferences
-         WHERE user_id = $1 AND meeting_key = ANY($2)",
-        user_id,
-        keys,
-    )
-    .fetch_all(pool)
-    .await?;
-    let ids: Vec<Uuid> = preferences.iter().map(|row| row.id).collect();
+    let mut seen = HashSet::with_capacity(keys.len());
+    let keys: Vec<String> = keys
+        .iter()
+        .filter(|key| seen.insert(*key))
+        .cloned()
+        .collect();
     let rows = sqlx::query!(
-        "SELECT p.preference_id, p.kind, p.attendee_email, p.label
-         FROM meeting_preference_people p
-         JOIN meeting_preferences m ON m.id = p.preference_id
-         WHERE m.user_id = $1 AND p.preference_id = ANY($2)
-         ORDER BY p.preference_id, p.position",
+        r#"SELECT m.id, m.meeting_key, m.meeting_title,
+                  p.kind AS "kind?", p.attendee_email AS "attendee_email?",
+                  p.label AS "label?"
+           FROM meeting_preferences m
+           LEFT JOIN meeting_preference_people p ON p.preference_id = m.id
+           WHERE m.user_id = $1 AND m.meeting_key = ANY($2)
+           ORDER BY m.id, p.position"#,
         user_id,
-        &ids,
+        &keys,
     )
     .fetch_all(pool)
     .await?;
 
-    let mut people_by_id: HashMap<Uuid, Vec<PreferencePerson>> = HashMap::new();
+    let mut result = HashMap::with_capacity(keys.len());
     for row in rows {
-        let kind = kind_from_str(&row.kind).ok_or_else(|| {
-            sqlx::Error::Decode(format!("unknown preference person kind {:?}", row.kind).into())
-        })?;
-        people_by_id
-            .entry(row.preference_id)
-            .or_default()
-            .push(PreferencePerson {
-                kind,
-                email: row.attendee_email,
-                label: row.label,
-            });
-    }
-
-    let mut result = HashMap::with_capacity(preferences.len());
-    for row in preferences {
-        let people = people_by_id.remove(&row.id).unwrap_or_default();
-        result.insert(
-            row.meeting_key,
-            MeetingPreference {
+        let preference = result
+            .entry(row.meeting_key)
+            .or_insert_with(|| MeetingPreference {
                 id: row.id.to_string(),
                 meeting_title: row.meeting_title,
-                people,
-            },
-        );
+                people: Vec::new(),
+            });
+        if let Some(kind) = row.kind {
+            let kind = kind_from_str(&kind).ok_or_else(|| {
+                sqlx::Error::Decode(format!("unknown preference person kind {kind:?}").into())
+            })?;
+            let label = row
+                .label
+                .ok_or_else(|| sqlx::Error::Decode("missing preference person label".into()))?;
+            preference.people.push(PreferencePerson {
+                kind,
+                email: row.attendee_email,
+                label,
+            });
+        }
     }
     Ok(result)
 }
@@ -548,6 +576,26 @@ mod tests {
         assert_eq!(updated.email, "new@example.com");
         assert_eq!(updated.display_name, None);
         assert_eq!(created.display_name.as_deref(), Some("Ada"));
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn user_google_grant_keeps_users_without_credentials(pool: PgPool) {
+        let user = new_user(&pool).await;
+        let grant = user_google_grant(&pool, user.id).await.unwrap().unwrap();
+        assert_eq!(grant.email, user.email);
+        assert_eq!(grant.scopes, None);
+        assert_eq!(
+            user_google_grant(&pool, Uuid::new_v4()).await.unwrap(),
+            None
+        );
+        save_google_credentials(&pool, user.id, b"encrypted", "calendar groups")
+            .await
+            .unwrap();
+
+        let grant = user_google_grant(&pool, user.id).await.unwrap().unwrap();
+
+        assert_eq!(grant.email, user.email);
+        assert_eq!(grant.scopes.as_deref(), Some("calendar groups"));
     }
 
     #[sqlx::test(migrations = "./migrations")]
@@ -749,7 +797,7 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
-    async fn rotate_session_replaces_hash_and_expiry(pool: PgPool) {
+    async fn rotate_active_session_replaces_hash_and_expiry(pool: PgPool) {
         let user = new_user(&pool).await;
         let now = Utc::now();
         let id = create_session(&pool, user.id, b"old", None, now + Duration::days(1))
@@ -757,11 +805,11 @@ mod tests {
             .unwrap();
         let new_expiry = now + Duration::days(60);
 
-        let rotated = rotate_session(&pool, id, b"old", b"new", new_expiry)
+        let rotated = rotate_active_session_by_hash(&pool, b"old", b"new", new_expiry, now)
             .await
             .unwrap();
 
-        assert!(rotated);
+        assert_eq!(rotated.as_ref().map(|session| session.id), Some(id));
         assert_eq!(
             find_active_session_by_hash(&pool, b"old", now)
                 .await
@@ -778,7 +826,7 @@ mod tests {
 
     // A refresh replayed with the already rotated token must lose.
     #[sqlx::test(migrations = "./migrations")]
-    async fn rotate_session_succeeds_only_once_per_token(pool: PgPool) {
+    async fn rotate_active_session_succeeds_only_once_per_token(pool: PgPool) {
         let user = new_user(&pool).await;
         let now = Utc::now();
         let id = create_session(&pool, user.id, b"old", None, now + Duration::days(1))
@@ -786,19 +834,19 @@ mod tests {
             .unwrap();
         let expiry = now + Duration::days(60);
 
-        let first = rotate_session(&pool, id, b"old", b"new-1", expiry)
+        let first = rotate_active_session_by_hash(&pool, b"old", b"new-1", expiry, now)
             .await
             .unwrap();
-        let second = rotate_session(&pool, id, b"old", b"new-2", expiry)
+        let second = rotate_active_session_by_hash(&pool, b"old", b"new-2", expiry, now)
             .await
             .unwrap();
 
-        assert!(first);
-        assert!(!second);
+        assert_eq!(first.as_ref().map(|session| session.id), Some(id));
+        assert!(second.is_none());
     }
 
     #[sqlx::test(migrations = "./migrations")]
-    async fn rotate_session_fails_after_revoke(pool: PgPool) {
+    async fn rotate_active_session_fails_after_revoke(pool: PgPool) {
         let user = new_user(&pool).await;
         let now = Utc::now();
         let id = create_session(&pool, user.id, b"old", None, now + Duration::days(1))
@@ -806,11 +854,36 @@ mod tests {
             .unwrap();
         revoke_session(&pool, id, now).await.unwrap();
 
-        let rotated = rotate_session(&pool, id, b"old", b"new", now + Duration::days(60))
-            .await
-            .unwrap();
+        let rotated =
+            rotate_active_session_by_hash(&pool, b"old", b"new", now + Duration::days(60), now)
+                .await
+                .unwrap();
 
-        assert!(!rotated);
+        assert!(rotated.is_none());
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn rotate_active_session_rejects_expired_and_unknown_tokens(pool: PgPool) {
+        let user = new_user(&pool).await;
+        let now = Utc::now();
+        for (hash, expiry) in [
+            (b"old".as_slice(), now - Duration::seconds(1)),
+            (b"boundary", now),
+        ] {
+            create_session(&pool, user.id, hash, None, expiry)
+                .await
+                .unwrap();
+            let rotated =
+                rotate_active_session_by_hash(&pool, hash, b"new", now + Duration::days(60), now)
+                    .await
+                    .unwrap();
+            assert!(rotated.is_none());
+        }
+        let unknown =
+            rotate_active_session_by_hash(&pool, b"unknown", b"new", now + Duration::days(60), now)
+                .await
+                .unwrap();
+        assert!(unknown.is_none());
     }
 
     #[sqlx::test(migrations = "./migrations")]
