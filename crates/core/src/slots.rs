@@ -35,18 +35,18 @@ pub fn participants(meeting: &Meeting) -> Vec<Participant> {
         } else {
             trimmed.to_string()
         };
-        list.push(Participant {
-            name,
-            email: attendee.email.clone(),
-        });
+        list.push((
+            name.to_lowercase(),
+            Participant {
+                name,
+                email: attendee.email.clone(),
+            },
+        ));
     }
-    list.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
-            .then_with(|| a.email.cmp(&b.email))
-    });
-    list
+    list.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.email.cmp(&b.1.email)));
+    list.into_iter()
+        .map(|(_, participant)| participant)
+        .collect()
 }
 
 #[cfg(test)]

@@ -140,6 +140,48 @@ async fn list_expands_and_preserves_direct_metadata_and_atomic_failed_roots(pool
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn repeated_root_reserves_leaves_again_for_each_meeting(pool: PgPool) {
+    let h = harness(pool).await;
+    let mut event = event();
+    event["attendees"] = json!([{"email":"team@example.com"}]);
+    let token = setup_with_event(&h, GOOGLE_GROUPS_SCOPE, event.clone()).await;
+    let mut second_event = event.clone();
+    second_event["id"] = json!("second-daily");
+    Mock::given(method("GET"))
+        .and(path(CALENDAR_EVENTS_PATH))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"items":[event, second_event]})),
+        )
+        .with_priority(1)
+        .expect(1)
+        .mount(&h.google)
+        .await;
+    root(&h, "team@example.com", "team", 1).await;
+    let members: Vec<_> = (0..3000)
+        .map(|id| {
+            json!({
+                "preferredMemberKey":{"id":format!("person{id}@example.com")},"type":"USER"
+            })
+        })
+        .collect();
+    Mock::given(method("GET"))
+        .and(path("/identity/v1/groups/team/memberships"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"memberships":members})))
+        .expect(1)
+        .mount(&h.google)
+        .await;
+
+    let meetings = list(&h, &token).await;
+
+    assert_eq!(meetings.len(), 2);
+    assert_eq!(meetings[0].attendees.len(), 3000);
+    assert!(!meetings[0].participant_resolution.incomplete);
+    assert_eq!(meetings[1].attendees.len(), 1);
+    assert_eq!(meetings[1].attendees[0].email, "team@example.com");
+    assert!(meetings[1].participant_resolution.incomplete);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn old_scope_grant_keeps_calendar_working_and_requires_explicit_reconnect(pool: PgPool) {
     let h = harness(pool).await;
     let token = setup(&h, "").await;

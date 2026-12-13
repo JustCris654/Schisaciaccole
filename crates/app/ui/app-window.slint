@@ -694,14 +694,14 @@ component MeetingsPage inherits Rectangle {
     callback open-editor(int);
     callback select(int);
     callback set-daily(int, bool);
-    callback refresh();
+    callback refresh(bool);
     private property <DailyTooltipState> tooltip;
     private property <int> tooltip-index: -1;
     private property <MeetingRow> tooltip-meeting;
     changed meetings => { root.tooltip.visible = false; root.tooltip-index = -1; }
 
-    init => { root.refresh(); }
-    Timer { interval: 60s; running: true; triggered => { root.refresh(); } }
+    init => { root.refresh(false); }
+    Timer { interval: 60s; running: true; triggered => { root.refresh(true); } }
 
     VerticalLayout {
         padding-left: 32px;
@@ -1585,7 +1585,10 @@ component ConfettiPiece inherits Rectangle {
     private property <float> n: max(0, (root.elapsed - root.delay) / 1ms * 0.06);
     private property <float> vx: (rnd(1) - 0.5) * 14;
     private property <float> vy: -rnd(2) * 13 - 4;
-    private property <length> px: root.area-width / 2 + (rnd(3) - 0.5) * root.area-width * 0.3
+    private property <float> initial-x: rnd(3) - 0.5;
+    private property <float> initial-rotation: rnd(6) * 3.14159;
+    private property <float> rotation-speed: (rnd(7) - 0.5) * 0.3;
+    private property <length> px: root.area-width / 2 + root.initial-x * root.area-width * 0.3
         + root.vx * (1 - pow(0.985, root.n)) / 0.015 * 1px;
     private property <length> py: root.area-height * 0.45 + (root.vy * root.n + 0.175 * root.n * (root.n + 1)) * 1px;
     private property <float> fade: clamp(1 - (root.py - root.area-height * 0.9) / (root.area-height * 0.1 + 40px), 0, 1);
@@ -1596,7 +1599,7 @@ component ConfettiPiece inherits Rectangle {
     background: root.tint;
     opacity: root.fade;
     visible: root.elapsed >= root.delay && root.fade > 0;
-    transform-rotation: (rnd(6) * 3.14159 + (rnd(7) - 0.5) * 0.3 * root.n) * 57.2958deg;
+    transform-rotation: (root.initial-rotation + root.rotation-speed * root.n) * 57.2958deg;
 }
 
 // "Meeting terminato!" with rotating captions and confetti.
@@ -1859,7 +1862,7 @@ export component MainWindow inherits Window {
     callback cancel-login();
     callback skip-login();
     callback select-meeting(int);
-    callback refresh-meetings();
+    callback refresh-meetings(bool);
     callback set-meetings-page();
     callback close-finished();
     callback logout();
@@ -1938,7 +1941,7 @@ export component MainWindow inherits Window {
                     meetings => {
                         root.settings-open = false;
                         if (root.page == Page.MeetingsPage) {
-                            root.refresh-meetings();
+                            root.refresh-meetings(true);
                         } else {
                             root.set-meetings-page();
                         }
@@ -2053,7 +2056,7 @@ export component MainWindow inherits Window {
                     select(index) => { root.select-meeting(index); }
                     open-editor(index) => { root.open-editor(index); }
                     set-daily(index, on) => { root.set-daily(index, on); }
-                    refresh => { root.refresh-meetings(); }
+                    refresh(force) => { root.refresh-meetings(force); }
                 }
             }
             if page == Page.EditorPage : EditorPage {

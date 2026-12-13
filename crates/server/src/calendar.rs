@@ -7,7 +7,7 @@ use chrono::{DateTime, FixedOffset};
 use openidconnect::AccessToken;
 use openidconnect::reqwest::{self, StatusCode};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::value::RawValue;
 use thiserror::Error;
 use tracing::warn;
 
@@ -17,6 +17,7 @@ use crate::google::error_chain;
 pub const MAX_PAGES: usize = 5;
 
 const PAGE_SIZE: &str = "250";
+const EVENTS_FIELDS: &str = "nextPageToken,items(id,status,summary,start/dateTime,end/dateTime,attendees(email,displayName,self,optional,resource,responseStatus),attendeesOmitted,recurringEventId)";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Error returned by the Google Calendar client.
@@ -46,7 +47,7 @@ pub enum CalendarError {
 #[serde(rename_all = "camelCase")]
 struct EventsPage {
     #[serde(default)]
-    items: Vec<Value>,
+    items: Vec<Box<RawValue>>,
     next_page_token: Option<String>,
 }
 
@@ -72,7 +73,7 @@ pub async fn fetch_events(
     access_token: &AccessToken,
     from: DateTime<FixedOffset>,
     to: DateTime<FixedOffset>,
-) -> Result<Vec<Value>, CalendarError> {
+) -> Result<Vec<Box<RawValue>>, CalendarError> {
     let url = format!(
         "{}/calendars/primary/events",
         base_url.trim_end_matches('/')
@@ -86,6 +87,7 @@ pub async fn fetch_events(
         ("orderBy", "startTime"),
         ("eventTypes", "default"),
         ("maxResults", PAGE_SIZE),
+        ("fields", EVENTS_FIELDS),
     ];
 
     let mut items = Vec::new();

@@ -305,12 +305,55 @@ async fn preferences_by_keys_filters_by_user_and_key(pool: PgPool) {
         .await
         .unwrap();
 
-    let found = store::preferences_by_keys(&pool, user, &["daily".to_string(), "x".to_string()])
-        .await
-        .unwrap();
+    let found = store::preferences_by_keys(
+        &pool,
+        user,
+        &["daily".to_string(), "daily".to_string(), "x".to_string()],
+    )
+    .await
+    .unwrap();
     let none = store::preferences_by_keys(&pool, user, &[]).await.unwrap();
 
     assert_eq!(found.len(), 1);
     assert_eq!(found["daily"].people, vec![manual("Ada")]);
     assert!(none.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn preferences_by_keys_keeps_preferences_without_people(pool: PgPool) {
+    let user = store::upsert_user(&pool, "sub", "ada@example.com", None)
+        .await
+        .unwrap();
+    let id = store::upsert_preference(&pool, user.id, "daily", "Daily", &[])
+        .await
+        .unwrap();
+
+    let preferences = store::preferences_by_keys(&pool, user.id, &["daily".into()])
+        .await
+        .unwrap();
+
+    assert_eq!(preferences["daily"].id, id.to_string());
+    assert_eq!(preferences["daily"].meeting_title, "Daily");
+    assert!(preferences["daily"].people.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn preferences_by_keys_rejects_unknown_stored_person_kind(pool: PgPool) {
+    let user = store::upsert_user(&pool, "sub", "ada@example.com", None)
+        .await
+        .unwrap();
+    let id = store::upsert_preference(&pool, user.id, "daily", "Daily", &[manual("Ada")])
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE meeting_preference_people DROP CONSTRAINT meeting_preference_people_kind_check")
+        .execute(&pool).await.unwrap();
+    sqlx::query("UPDATE meeting_preference_people SET kind = 'unknown' WHERE preference_id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let result = store::preferences_by_keys(&pool, user.id, &["daily".into()]).await;
+
+    assert!(matches!(result, Err(sqlx::Error::Decode(_))));
 }

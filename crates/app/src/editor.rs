@@ -209,6 +209,13 @@ impl Draft {
         preference_people(&self.rows, &participants(meeting), saved_people(meeting))
     }
 
+    /// Counts usable start names without allocating strings.
+    ///
+    /// Blank and excluded rows are skipped; duplicate names count separately.
+    pub fn start_names_count(&self) -> usize {
+        schisaciaccole_core::start_names_count(&self.rows)
+    }
+
     /// Names to start the meeting with: see [`start_names`].
     ///
     /// Edge cases: rows with a blank label are skipped, so a draft without usable rows gives an

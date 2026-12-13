@@ -30,6 +30,7 @@ pub use daily::{DailyRound, MIN_TURN_MS, looks_daily, shuffled};
 pub use error::TimeError;
 pub use plan::{
     EditorEntry, editor_rows, merge_rows, normalize_title, preference_people, start_names,
+    start_names_count,
 };
 pub use quarters::{
     DEFAULT_OPTION_COUNT, LEAD_SECONDS, QUARTER_MINUTES, QuarterOption, quarter_options,

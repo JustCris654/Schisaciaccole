@@ -620,6 +620,53 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn fetch_meetings_advertises_compression_and_decodes_gzip() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(AUTH_REFRESH_PATH))
+            .respond_with(tokens("a1", "r2", 900))
+            .mount(&server)
+            .await;
+        // Gzip encoding of the JSON empty meetings list: [].
+        const COMPRESSED: &[u8] = &[
+            31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 139, 142, 5, 0, 41, 187, 76, 13, 2, 0, 0, 0,
+        ];
+        Mock::given(method("GET"))
+            .and(path(MEETINGS_PATH))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-encoding", "gzip")
+                    .set_body_bytes(COMPRESSED),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let meetings = run(&server, &store_with("r1"), |mut client| {
+            let (from, to) = range();
+            client.fetch_meetings(from, to)
+        })
+        .await
+        .unwrap();
+
+        assert!(meetings.is_empty());
+        let requests = server.received_requests().await.unwrap();
+        let request = requests
+            .iter()
+            .find(|r| r.url.path() == MEETINGS_PATH)
+            .unwrap();
+        let encoding = request
+            .headers
+            .get("accept-encoding")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        for expected in ["gzip", "br", "zstd"] {
+            assert!(encoding.split(',').any(|value| value.trim() == expected));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn valid_access_token_is_reused() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
@@ -904,7 +951,7 @@ mod tests {
             .and(header("authorization", "Bearer a1"))
             .and(body_json(json!({
                 "meeting_title": "Daily",
-                "people": [{"kind": "manual", "email": null, "label": "Marco"}],
+                "people": [{"kind": "manual", "label": "Marco"}],
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "id": "p1",

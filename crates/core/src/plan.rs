@@ -6,7 +6,7 @@
 
 use crate::api::{PersonKind, PreferencePerson};
 use crate::slots::Participant;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// One row of the participant editor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,25 +35,18 @@ fn email_key(email: &str) -> String {
 /// Edge cases: an empty or whitespace-only title gives an empty string. Accents are kept; only
 /// the case is folded.
 pub fn normalize_title(title: &str) -> String {
-    let words: Vec<&str> = title.split_whitespace().collect();
-    words.join(" ").to_lowercase()
-}
-
-/// Builds the label of a participant row: the preference rename of the first attendee entry with
-/// the same email key, else the participant name.
-fn row_name(participant: &Participant, preference: Option<&[PreferencePerson]>) -> String {
-    let key = email_key(&participant.email);
-    if let Some(people) = preference {
-        for person in people {
-            if person.kind != PersonKind::Attendee {
-                continue;
-            }
-            if person.email.as_deref().map(email_key).as_deref() == Some(key.as_str()) {
-                return person.label.clone();
-            }
+    let mut out = String::with_capacity(title.len());
+    for word in title.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if word.is_ascii() {
+            out.extend(word.bytes().map(|byte| byte.to_ascii_lowercase() as char));
+        } else {
+            out.push_str(&word.to_lowercase());
         }
     }
-    participant.name.clone()
+    out
 }
 
 /// Builds the editor rows of a meeting from its participants and the saved preference.
@@ -97,26 +90,47 @@ fn attendee_rows(
     existing: &[EditorEntry],
     preference: Option<&[PreferencePerson]>,
 ) -> Vec<EditorEntry> {
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut existing_by_email = HashMap::with_capacity(existing.len());
+    for row in existing {
+        if row.kind == PersonKind::Attendee
+            && let Some(email) = &row.email
+        {
+            existing_by_email.entry(email_key(email)).or_insert(row);
+        }
+    }
+    let mut preference_by_email = HashMap::new();
+    if let Some(people) = preference {
+        preference_by_email.reserve(people.len());
+        for person in people {
+            if person.kind == PersonKind::Attendee
+                && let Some(email) = &person.email
+            {
+                preference_by_email
+                    .entry(email_key(email))
+                    .or_insert(person);
+            }
+        }
+    }
+
+    let mut seen = HashSet::with_capacity(participants.len());
     let mut rows = Vec::with_capacity(participants.len());
     for participant in participants {
         let key = email_key(&participant.email);
-        if !seen.insert(key.clone()) {
+        if seen.contains(&key) {
             continue;
         }
-        let found = existing.iter().find(|row| {
-            row.kind == PersonKind::Attendee
-                && row.email.as_deref().map(email_key).as_deref() == Some(key.as_str())
-        });
-        match found {
-            Some(row) => rows.push(row.clone()),
+        match existing_by_email.get(&key) {
+            Some(row) => rows.push((*row).clone()),
             None => rows.push(EditorEntry {
                 kind: PersonKind::Attendee,
                 email: Some(participant.email.clone()),
-                label: row_name(participant, preference),
+                label: preference_by_email
+                    .get(&key)
+                    .map_or_else(|| participant.name.clone(), |person| person.label.clone()),
                 included: true,
             }),
         }
+        seen.insert(key);
     }
     rows
 }
@@ -163,6 +177,12 @@ pub fn preference_people(
     participants: &[Participant],
     saved: Option<&[PreferencePerson]>,
 ) -> Vec<PreferencePerson> {
+    let mut calendar_names = HashMap::with_capacity(participants.len());
+    for participant in participants {
+        calendar_names
+            .entry(email_key(&participant.email))
+            .or_insert(participant.name.as_str());
+    }
     let mut people: Vec<PreferencePerson> = Vec::with_capacity(rows.len());
     let mut seen: HashSet<String> = HashSet::new();
     let mut row_keys: HashSet<String> = HashSet::new();
@@ -180,10 +200,7 @@ pub fn preference_people(
         if label.is_empty() || seen.contains(&key) {
             continue;
         }
-        let calendar_name = participants
-            .iter()
-            .find(|participant| email_key(&participant.email) == key)
-            .map(|participant| participant.name.as_str());
+        let calendar_name = calendar_names.get(&key).copied();
         if calendar_name == Some(label) {
             continue;
         }
@@ -243,6 +260,15 @@ pub fn start_names(rows: &[EditorEntry]) -> Vec<String> {
     names
 }
 
+/// Counts included rows with a non-empty trimmed label, without allocating their names.
+///
+/// Edge cases: excluded and whitespace-only rows are skipped; an empty slice gives zero.
+pub fn start_names_count(rows: &[EditorEntry]) -> usize {
+    rows.iter()
+        .filter(|row| row.included && !row.label.trim().is_empty())
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,6 +326,11 @@ mod tests {
     #[test]
     fn normalize_title_lowercases_non_ascii() {
         assert_eq!(normalize_title("ÉQUIPE"), "équipe");
+    }
+
+    #[test]
+    fn normalize_title_preserves_contextual_unicode_lowercasing() {
+        assert_eq!(normalize_title("  ΟΣ\tİ ÉQUIPE  "), "ος i\u{307} équipe");
     }
 
     #[test]
@@ -533,6 +564,22 @@ mod tests {
     }
 
     #[test]
+    fn merge_rows_keeps_the_first_existing_attendee_for_each_email() {
+        let draft = vec![
+            EditorEntry {
+                kind: PersonKind::Manual,
+                ..row("Manual", "anna@x.it", true)
+            },
+            row("First", " ANNA@x.it ", false),
+            row("Second", "anna@x.it", true),
+        ];
+        let merged = merge_rows(&draft, &[person("Anna", "anna@x.it")], None);
+
+        assert_eq!(merged[0], draft[1]);
+        assert_eq!(merged[1], draft[0]);
+    }
+
+    #[test]
     fn merge_rows_dedupes_repeated_participant_emails() {
         let participants = vec![person("Anna", "anna@x.it"), person("Anna", "ANNA@x.it")];
 
@@ -557,6 +604,14 @@ mod tests {
         let people = preference_people(&rows, &[person("Anna", "anna@x.it")], None);
 
         assert!(people.is_empty());
+    }
+
+    #[test]
+    fn preference_people_compares_against_the_first_participant_for_each_email() {
+        let rows = vec![row("Anna", "anna@x.it", true)];
+        let participants = vec![person("Anna", " ANNA@x.it "), person("Other", "anna@x.it")];
+
+        assert!(preference_people(&rows, &participants, None).is_empty());
     }
 
     #[test]
@@ -712,6 +767,19 @@ mod tests {
         let rows = vec![manual_row("  ", true), row("Anna", "anna@x.it", true)];
 
         assert_eq!(start_names(&rows), ["Anna"]);
+    }
+
+    #[test]
+    fn start_names_count_skips_excluded_and_blank_rows() {
+        let rows = vec![
+            row(" Anna ", "anna@x.it", true),
+            row("Bruno", "bruno@x.it", false),
+            manual_row("\u{a0}\t", true),
+            manual_row("Demo", true),
+        ];
+
+        assert_eq!(start_names_count(&rows), 2);
+        assert_eq!(start_names_count(&[]), 0);
     }
 
     #[test]

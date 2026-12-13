@@ -15,7 +15,7 @@ getrandom = "0.4.3"
 i-slint-core = "1.18.1"
 keyring-core = "1.0.1"
 log = "0.4.32"
-reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "query", "rustls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "query", "rustls", "gzip", "brotli", "zstd", "http2"] }
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 rodio = "0.22.2"
 schisaciaccole-core = { path = "../core" }

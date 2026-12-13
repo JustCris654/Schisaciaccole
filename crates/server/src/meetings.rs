@@ -13,7 +13,7 @@ use chrono::{DateTime, FixedOffset, TimeDelta};
 use openidconnect::AccessToken;
 use schisaciaccole_core::plan::normalize_title;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::value::RawValue;
 use uuid::Uuid;
 
 use crate::app::AppState;
@@ -77,12 +77,18 @@ pub async fn list_meetings(
     let range = validate_range(&query)?;
     let items = fetch_calendar_events(&state, user.user_id, range).await?;
     let mut meetings = map_events(&items);
-    crate::groups::resolve_meetings(&state, user.user_id, &mut meetings).await?;
     let keys: Vec<String> = meetings
         .iter()
         .map(|meeting| normalize_title(&meeting.title))
         .collect();
-    let preferences = store::preferences_by_keys(&state.pool, user.user_id, &keys).await?;
+    let (_, preferences) = tokio::try_join!(
+        crate::groups::resolve_meetings(&state, user.user_id, &mut meetings),
+        async {
+            store::preferences_by_keys(&state.pool, user.user_id, &keys)
+                .await
+                .map_err(ApiFailure::from)
+        },
+    )?;
     for (meeting, key) in meetings.iter_mut().zip(&keys) {
         meeting.preference = preferences.get(key).cloned();
     }
@@ -133,7 +139,7 @@ async fn fetch_calendar_events(
     state: &AppState,
     user_id: Uuid,
     range: TimeRange,
-) -> Result<Vec<Value>, ApiFailure> {
+) -> Result<Vec<Box<RawValue>>, ApiFailure> {
     let result = with_google_token(state, user_id, |token| async move {
         calendar::fetch_events(
             state.google.http(),
@@ -205,10 +211,27 @@ pub(crate) async fn access_token(
     state: &AppState,
     user_id: Uuid,
 ) -> Result<AccessToken, ApiFailure> {
+    let (token, _) = access_token_with_refresh_status(state, user_id).await?;
+    Ok(token)
+}
+
+/// Returns a Google access token and whether obtaining it ran a refresh.
+///
+/// A cache hit returns `false`; an uncached token returns `true`, including
+/// tokens without a lifetime that cannot be cached.
+///
+/// # Errors
+///
+/// Returns the failures listed on [`refresh_access_token`].
+pub(crate) async fn access_token_with_refresh_status(
+    state: &AppState,
+    user_id: Uuid,
+) -> Result<(AccessToken, bool), ApiFailure> {
     if let Some(token) = state.google_tokens.get(user_id, Instant::now()) {
-        return Ok(token);
+        return Ok((token, false));
     }
-    refresh_access_token(state, user_id).await
+    let token = refresh_access_token(state, user_id).await?;
+    Ok((token, true))
 }
 
 /// Obtains a new Google access token for `user_id` from the stored refresh
