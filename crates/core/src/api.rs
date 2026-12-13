@@ -228,7 +228,7 @@ mod tests {
 
     fn sample_attendee() -> Attendee {
         Attendee {
-            email: "anna.rossi@openmove.com".to_string(),
+            email: "anna.rossi@example.com".to_string(),
             name: "Anna Rossi".to_string(),
             is_self: true,
             optional: false,
@@ -338,7 +338,7 @@ mod tests {
     fn attendee_json_field_names() {
         let value = serde_json::to_value(sample_attendee()).unwrap();
         let expected = json!({
-            "email": "anna.rossi@openmove.com",
+            "email": "anna.rossi@example.com",
             "name": "Anna Rossi",
             "is_self": true,
             "optional": false,
@@ -356,7 +356,7 @@ mod tests {
             "start": "2026-11-05T09:30:00+01:00",
             "end": "2026-11-05T10:00:00+01:00",
             "attendees": [{
-                "email": "anna.rossi@openmove.com",
+                "email": "anna.rossi@example.com",
                 "name": "Anna Rossi",
                 "is_self": true,
                 "optional": false,

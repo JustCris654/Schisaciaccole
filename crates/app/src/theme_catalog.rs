@@ -5,9 +5,9 @@
 pub enum ThemeId {
     #[default]
     Schisaciaccole,
-    OpenMove1,
-    OpenMove2,
-    OpenMove3,
+    Bubblegum,
+    ElectricLavender,
+    BlueField,
 }
 
 /// One selectable theme: stable ID, and settings label.
@@ -29,18 +29,18 @@ pub const THEME_CATALOG: [ThemeEntry; 4] = [
         name: "Schisaciaccole",
     },
     ThemeEntry {
-        theme: ThemeId::OpenMove1,
-        id: "openmove-1",
+        theme: ThemeId::Bubblegum,
+        id: "bubblegum",
         name: "Bubblegum",
     },
     ThemeEntry {
-        theme: ThemeId::OpenMove2,
-        id: "openmove-2",
+        theme: ThemeId::ElectricLavender,
+        id: "electric-lavender",
         name: "Lavanda elettrica",
     },
     ThemeEntry {
-        theme: ThemeId::OpenMove3,
-        id: "openmove-3",
+        theme: ThemeId::BlueField,
+        id: "blue-field",
         name: "Campo Blu",
     },
 ];
@@ -120,7 +120,14 @@ mod tests {
 
     #[test]
     fn invalid_build_defaults_list_allowed_ids() {
-        for invalid in ["", " ", "unknown", "OpenMove", "openmove", "openmove "] {
+        for invalid in [
+            "",
+            " ",
+            "unknown",
+            "Bubblegum",
+            "bubblegum ",
+            "electric_lavender",
+        ] {
             let error = validate_default(Some(invalid)).unwrap_err();
             assert!(error.contains("SCHISACIACCOLE_DEFAULT_THEME"));
             for id in theme_ids() {

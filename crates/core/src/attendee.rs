@@ -522,7 +522,7 @@ mod tests {
     #[test]
     fn splits_dotted_local_part() {
         assert_eq!(
-            display_name_from_email("anna.rossi@openmove.com"),
+            display_name_from_email("anna.rossi@example.com"),
             "Anna Rossi"
         );
     }

@@ -1,4 +1,4 @@
-# Maintainer: Cristian Scapin <cristian.scapin@openmove.com>
+# Maintainer: Cristian Scapin <cristian.scapin654@icloud.com>
 #
 # Local PKGBUILD: builds the working tree two levels up (the repo root).
 # Run it from THIS directory so makepkg's src/ and pkg/ dirs stay here and

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use keyring_core::Entry;
 
 /// Keychain service name under which the refresh token is saved.
-const KEYRING_SERVICE: &str = "com.openmove.schisaciaccole";
+const KEYRING_SERVICE: &str = "io.github.justcris654.schisaciaccole";
 /// Keychain account name of the refresh token entry.
 const KEYRING_USER: &str = "refresh-token";
 
