@@ -694,14 +694,14 @@ component MeetingsPage inherits Rectangle {
     callback open-editor(int);
     callback select(int);
     callback set-daily(int, bool);
-    callback refresh();
+    callback refresh(bool);
     private property <DailyTooltipState> tooltip;
     private property <int> tooltip-index: -1;
     private property <MeetingRow> tooltip-meeting;
     changed meetings => { root.tooltip.visible = false; root.tooltip-index = -1; }
 
-    init => { root.refresh(); }
-    Timer { interval: 60s; running: true; triggered => { root.refresh(); } }
+    init => { root.refresh(false); }
+    Timer { interval: 60s; running: true; triggered => { root.refresh(true); } }
 
     VerticalLayout {
         padding-left: 32px;
@@ -1859,7 +1859,7 @@ export component MainWindow inherits Window {
     callback cancel-login();
     callback skip-login();
     callback select-meeting(int);
-    callback refresh-meetings();
+    callback refresh-meetings(bool);
     callback set-meetings-page();
     callback close-finished();
     callback logout();
@@ -1938,7 +1938,7 @@ export component MainWindow inherits Window {
                     meetings => {
                         root.settings-open = false;
                         if (root.page == Page.MeetingsPage) {
-                            root.refresh-meetings();
+                            root.refresh-meetings(true);
                         } else {
                             root.set-meetings-page();
                         }
@@ -2053,7 +2053,7 @@ export component MainWindow inherits Window {
                     select(index) => { root.select-meeting(index); }
                     open-editor(index) => { root.open-editor(index); }
                     set-daily(index, on) => { root.set-daily(index, on); }
-                    refresh => { root.refresh-meetings(); }
+                    refresh(force) => { root.refresh-meetings(force); }
                 }
             }
             if page == Page.EditorPage : EditorPage {

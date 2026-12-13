@@ -380,9 +380,13 @@ fn main() -> anyhow::Result<()> {
     main_window.on_refresh_meetings({
         let session = session.clone();
 
-        move || {
+        move |force| {
             if let Some(session) = &session {
-                session.spawn_meetings_fetch();
+                if force {
+                    session.spawn_meetings_fetch();
+                } else {
+                    session.spawn_meetings_fetch_if_stale();
+                }
             }
         }
     });

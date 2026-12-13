@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, FixedOffset, Local, TimeZone};
 use log::{debug, info, warn};
@@ -25,6 +25,9 @@ use crate::state::{AppState, OFFLINE_NOTICE, PreferenceDelete, PreferenceSave};
 
 /// How long the login waits for the browser to come back.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// How long a successful meetings load can be reused on page entry.
+const MEETINGS_FRESH_TTL: Duration = Duration::from_secs(30);
 
 /// Shown on the meetings page when the meetings cannot be loaded for any other reason.
 pub const MEETINGS_FAILED_MESSAGE: &str = "Impossibile caricare i meeting.";
@@ -168,6 +171,8 @@ pub struct Session {
     next_attempt: Cell<u64>,
     /// Id of the latest meetings fetch; the results of older ones are ignored.
     meetings_request: Cell<u64>,
+    last_meetings_loaded: Cell<Option<Instant>>,
+    meetings_in_flight: Cell<bool>,
     /// Id of the latest preference save or deletion; the results of older ones are ignored.
     preference_request: Cell<u64>,
 }
@@ -195,6 +200,8 @@ impl Session {
             login: RefCell::new(None),
             next_attempt: Cell::new(0),
             meetings_request: Cell::new(0),
+            last_meetings_loaded: Cell::new(None),
+            meetings_in_flight: Cell::new(false),
             preference_request: Cell::new(0),
         })
     }
@@ -273,6 +280,7 @@ impl Session {
     pub fn spawn_meetings_fetch(&self) {
         let request = self.meetings_request.get().wrapping_add(1);
         self.meetings_request.set(request);
+        self.meetings_in_flight.set(true);
 
         let client = self.client.clone();
         let spawned = spawn("meetings", move || {
@@ -286,12 +294,37 @@ impl Session {
             post(AppEvent::MeetingsLoaded { request, result });
         });
         if let Err(e) = spawned {
+            self.meetings_in_flight.set(false);
             warn!("Cannot start the meetings fetch: {e}");
             post(AppEvent::MeetingsLoaded {
                 request,
                 result: Err(BackendError::Decode),
             });
         }
+    }
+
+    /// Fetches meetings unless a fetch is in flight or a successful load is under 30 seconds old.
+    ///
+    /// Failed loads are retried on the next call; explicit refreshes bypass this check.
+    pub fn spawn_meetings_fetch_if_stale(&self) {
+        if self.meetings_in_flight.get() {
+            return;
+        }
+        if let Some(loaded) = self.last_meetings_loaded.get()
+            && loaded.elapsed() < MEETINGS_FRESH_TTL
+        {
+            return;
+        }
+        self.spawn_meetings_fetch();
+    }
+
+    /// Forgets cached freshness and invalidates outstanding requests when the account changes.
+    /// Workers already running are not cancelled; their results are ignored.
+    fn reset_meetings_cache(&self) {
+        self.last_meetings_loaded.set(None);
+        self.meetings_in_flight.set(false);
+        self.meetings_request
+            .set(self.meetings_request.get().wrapping_add(1));
     }
 
     /// True when `request` is the latest meetings fetch, so its result is still wanted.
@@ -397,11 +430,16 @@ impl Session {
 /// are dropped, and so are meetings results when no account is signed in.
 pub fn apply_event(state: &mut AppState, session: &Session, event: AppEvent) {
     match event {
-        AppEvent::StartupChecked(StartupOutcome::SignedIn(me)) => state.on_signed_in(&me),
+        AppEvent::StartupChecked(StartupOutcome::SignedIn(me)) => {
+            session.reset_meetings_cache();
+            state.on_signed_in(&me);
+        }
         AppEvent::StartupChecked(StartupOutcome::LoginRequired(message)) => {
+            session.reset_meetings_cache();
             state.on_login_required(message);
         }
         AppEvent::StartupChecked(StartupOutcome::Offline) => {
+            session.reset_meetings_cache();
             state.on_local_mode(OFFLINE_NOTICE);
         }
         AppEvent::LoginFinished { attempt, result } => {
@@ -411,6 +449,7 @@ pub fn apply_event(state: &mut AppState, session: &Session, event: AppEvent) {
             }
             match result {
                 Ok(me) => {
+                    session.reset_meetings_cache();
                     let reconnecting = state.is_signed_in();
                     state.on_signed_in(&me);
                     if reconnecting {
@@ -420,11 +459,24 @@ pub fn apply_event(state: &mut AppState, session: &Session, event: AppEvent) {
                 Err(e) => state.on_login_failed(login::login_error_message(&e)),
             }
         }
-        AppEvent::LoggedOut => state.on_logged_out(),
+        AppEvent::LoggedOut => {
+            session.reset_meetings_cache();
+            state.on_logged_out();
+        }
         AppEvent::MeetingsLoaded { request, result } => {
-            if !session.is_current_meetings_request(request) || !state.is_signed_in() {
+            if !session.is_current_meetings_request(request) {
                 debug!("Ignoring the result of meetings request {request}");
                 return;
+            }
+            session.meetings_in_flight.set(false);
+            if result.is_err() {
+                session.last_meetings_loaded.set(None);
+            }
+            if !state.is_signed_in() {
+                return;
+            }
+            if result.is_ok() {
+                session.last_meetings_loaded.set(Some(Instant::now()));
             }
             match result {
                 Ok(meetings) => state.on_meetings_loaded(meetings),
@@ -552,6 +604,8 @@ mod tests {
             login: RefCell::new(None),
             next_attempt: Cell::new(0),
             meetings_request: Cell::new(0),
+            last_meetings_loaded: Cell::new(None),
+            meetings_in_flight: Cell::new(false),
             preference_request: Cell::new(0),
         }
     }
@@ -739,6 +793,90 @@ mod tests {
 
         assert_eq!(state.page(), Page::LoginPage);
         assert_eq!(state.login_status(), login::REAUTH_MESSAGE);
+    }
+
+    #[test]
+    fn successful_load_skips_refresh_until_stale() {
+        let session = offline_session();
+        let mut state = signed_in_state();
+        apply_event(&mut state, &session, meetings_event(0, Ok(vec![])));
+
+        session.spawn_meetings_fetch_if_stale();
+        assert_eq!(session.meetings_request.get(), 0);
+
+        session
+            .last_meetings_loaded
+            .set(Some(Instant::now() - MEETINGS_FRESH_TTL));
+        session.spawn_meetings_fetch_if_stale();
+        assert_eq!(session.meetings_request.get(), 1);
+    }
+
+    #[test]
+    fn force_refresh_bypasses_freshness_and_in_flight_fetch() {
+        let session = offline_session();
+        session.last_meetings_loaded.set(Some(Instant::now()));
+        session.meetings_in_flight.set(true);
+
+        session.spawn_meetings_fetch();
+
+        assert_eq!(session.meetings_request.get(), 1);
+    }
+
+    #[test]
+    fn in_flight_fetch_deduplicates_non_forced_refresh() {
+        let session = offline_session();
+        session.spawn_meetings_fetch_if_stale();
+        session.spawn_meetings_fetch_if_stale();
+
+        assert!(session.meetings_in_flight.get());
+        assert_eq!(session.meetings_request.get(), 1);
+    }
+
+    #[test]
+    fn failed_load_allows_retry_even_after_recent_success() {
+        for error in [
+            BackendError::Unreachable,
+            BackendError::NotLoggedIn,
+            BackendError::ReauthRequired,
+        ] {
+            let session = offline_session();
+            let mut state = signed_in_state();
+            session.last_meetings_loaded.set(Some(Instant::now()));
+            session.meetings_in_flight.set(true);
+            apply_event(&mut state, &session, meetings_event(0, Err(error)));
+
+            assert!(!session.meetings_in_flight.get());
+            assert!(session.last_meetings_loaded.get().is_none());
+            session.spawn_meetings_fetch_if_stale();
+            assert_eq!(session.meetings_request.get(), 1);
+        }
+    }
+
+    #[test]
+    fn account_changes_invalidate_freshness_and_pending_results() {
+        for event in [
+            AppEvent::LoggedOut,
+            AppEvent::StartupChecked(StartupOutcome::Offline),
+            AppEvent::StartupChecked(StartupOutcome::LoginRequired("")),
+            AppEvent::StartupChecked(StartupOutcome::SignedIn(me())),
+            AppEvent::LoginFinished {
+                attempt: 3,
+                result: Ok(me()),
+            },
+        ] {
+            let session = active_session(3);
+            let mut state = sample_state();
+            session.last_meetings_loaded.set(Some(Instant::now()));
+            session.meetings_in_flight.set(true);
+
+            apply_event(&mut state, &session, event);
+
+            assert!(!session.meetings_in_flight.get());
+            assert!(session.last_meetings_loaded.get().is_none());
+            assert!(!session.is_current_meetings_request(0));
+            session.spawn_meetings_fetch_if_stale();
+            assert_eq!(session.meetings_request.get(), 2);
+        }
     }
 
     #[test]
