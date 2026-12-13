@@ -5,11 +5,11 @@ updated: 2026-11-15
 
 # Temi selezionabili e predefinito della distribuzione
 
-Il sistema di temi è implementato nel desktop. Il catalogo è guidato dai dati e contiene quattro temi: Schisaciaccole e tre temi OpenMove (Bubblegum, Lavanda elettrica, Campo Blu), ciascuno con una palette chiara e una scura. Il [registro delle decisioni](./decisions.md) conserva la cronologia; [domande aperte](./open-questions.md) distingue le decisioni risolte dalle prove visive ancora necessarie. Le palette esplorate sono nella [pagina di prova](./mockup-openmove.html), fonte visiva dei sei abbinamenti.
+Il sistema di temi è implementato nel desktop. Il catalogo è guidato dai dati e contiene quattro temi: Schisaciaccole, Bubblegum, Lavanda elettrica e Campo Blu, ciascuno con una palette chiara e una scura. Il [registro delle decisioni](./decisions.md) conserva la cronologia; [domande aperte](./open-questions.md) distingue le decisioni risolte dalle prove visive ancora necessarie. Le palette esplorate sono nella [pagina di prova](./mockup-themes.html), fonte visiva dei sei abbinamenti.
 
 ## Obiettivo e vincoli confermati
 
-L'app offre un catalogo di temi curati. Chi distribuisce una build può scegliere il tema iniziale con `SCHISACIACCOLE_DEFAULT_THEME`; chi usa l'app può cambiarlo successivamente. Il fork OpenMove può quindi partire con uno dei propri temi senza vincolare la scelta dell'utente.
+L'app offre un catalogo di temi curati. Chi distribuisce una build può scegliere il tema iniziale con `SCHISACIACCOLE_DEFAULT_THEME`; chi usa l'app può cambiarlo successivamente. Chi distribuisce una build personalizzata può quindi partire con un tema predefinito diverso senza vincolare la scelta dell'utente.
 
 Il colore di marca non coincide con la modalità chiara o scura: tema e modalità sono due scelte indipendenti. Un tema deve funzionare in entrambe le modalità.
 
@@ -24,15 +24,15 @@ Il catalogo ordinato `THEME_CATALOG` (variante di `ThemeId`, ID stabile, nome) i
 | ID stabile | Nome mostrato | Intento |
 | --- | --- | --- |
 | `schisaciaccole` | Schisaciaccole | Conservare l'identità visiva originale e il comportamento della build senza configurazione. |
-| `openmove-1` | Bubblegum | OpenMove con rosa di marca: chiaro bianco e magenta, scuro grafite e blu. |
-| `openmove-2` | Lavanda elettrica | OpenMove sobrio e deciso: chiaro bianco e blu, scuro nero e lime. |
-| `openmove-3` | Campo Blu | OpenMove a tinta unita: chiaro lavanda, scuro con la pagina blu di marca. |
+| `bubblegum` | Bubblegum | Accenti rosa e blu: chiaro bianco e magenta, scuro grafite e blu. |
+| `electric-lavender` | Lavanda elettrica | Contrasto netto e deciso: chiaro bianco e blu, scuro nero e lime. |
+| `blue-field` | Campo Blu | Tinta unita blu e lavanda: chiaro lavanda, scuro con la pagina blu acceso. |
 
-Gli ID servono alla build e alla preferenza salvata: non dipendono dal nome mostrato né dalla lingua. Una rinomina visibile non deve cambiare l'ID. Il vecchio ID `openmove` è rimosso: un valore salvato ripiega sul predefinito della build con l'avviso inline, e come `SCHISACIACCOLE_DEFAULT_THEME` fa fallire la build. L'ordine del catalogo è anche l'ordine della lista nelle impostazioni.
+Gli ID servono alla build e alla preferenza salvata: non dipendono dal nome mostrato né dalla lingua. Una rinomina visibile non deve cambiare l'ID. Un vecchio ID rimosso o sconosciuto salvato nelle preferenze ripiega sul predefinito della build con l'avviso inline, e come `SCHISACIACCOLE_DEFAULT_THEME` fa fallire la build. L'ordine del catalogo è anche l'ordine della lista nelle impostazioni.
 
 Ogni tema definisce una palette completa chiara e una scura con gli stessi ruoli semantici. Non basta sostituire il viola con un altro valore: superfici, testo, stati e accenti devono restare coerenti e leggibili insieme. Le palette complete sono in Rust e le combinazioni principali di testo e azione hanno test di contrasto. Sono stati rivisti screenshot con rendering software di tutti e quattro i temi in entrambe le modalità; la verifica interattiva su desktop resta necessaria.
 
-### Colori di riferimento OpenMove confermati
+### Colori di riferimento confermati
 
 La nuova immagine di riferimento sostituisce i valori scritti il 14 novembre. L'utente conferma i valori RGB dell'immagine come fonte autorevole, incluso l'arancione:
 
@@ -47,15 +47,15 @@ La nuova immagine di riferimento sostituisce i valori scritti il 14 novembre. L'
 
 L'esadecimale dell'arancione stampato nell'immagine (`#D26F50`) è incoerente con il suo RGB: vale `#D86F4E`. I precedenti blu `#4A45FB`, arancione `#F3704B`, rosa `#F493EA`, giallo `#F9E800` e verde `#B4F125` sono superati.
 
-### Palette OpenMove
+### Palette dei temi
 
-Ogni tema OpenMove abbina una palette chiara e una scura, esplorate nella [pagina di prova](./mockup-openmove.html) (sei palette in totale). I valori esatti sono in `palettes.rs`; qui si descrivono i ruoli principali. Il blu `#4A47F7` è il blu di marca; l'arancione di marca resta nei turni di parola in tutte le palette.
+Ciascuno dei tre temi alternativi abbina una palette chiara e una scura, esplorate nella [pagina di prova](./mockup-themes.html) (sei palette in totale). I valori esatti sono in `palettes.rs`; qui si descrivono i ruoli principali. Il blu `#4A47F7` è il blu principale; l'arancione di riferimento resta nei turni di parola in tutte le palette.
 
 | Tema | Chiaro | Scuro |
 | --- | --- | --- |
-| Bubblegum (`openmove-1`) | **Bubblegum** | **Grafite e blu** |
-| Lavanda elettrica (`openmove-2`) | **Bianco e blu** | **Nero e lime** |
-| Campo Blu (`openmove-3`) | **Lavanda elettrica** | **Campo blu** |
+| Bubblegum (`bubblegum`) | **Bubblegum** | **Grafite e blu** |
+| Lavanda elettrica (`electric-lavender`) | **Bianco e blu** | **Nero e lime** |
+| Campo Blu (`blue-field`) | **Lavanda elettrica** | **Campo blu** |
 
 **Bubblegum (chiaro).** Pagina bianca, schede rosa tenue `#F8ECFB`, azioni blu di marca, titoli e testo accento sulle schede in magenta `#9035AC` (il rosa di marca chiaro non è usato come testo sul bianco).
 
@@ -108,7 +108,7 @@ Con **Sistema**, una variazione del sistema cambia la variante chiara/scura senz
 
 1. Un ID salvato e presente nel catalogo prevale sul predefinito della build.
 2. Un'assenza della preferenza usa il tema incorporato nella build. Il valore legacy `theme = "distribution"` è letto come assente, in silenzio.
-3. Un tema rimosso dal catalogo (per esempio il vecchio `openmove`) o una preferenza non valida ripiega sul predefinito della build, senza impedire l'avvio; il tema predefinito risulta selezionato e il messaggio spiega il ripiego.
+3. Un tema rimosso dal catalogo o una preferenza non valida ripiega sul predefinito della build, senza impedire l'avvio; il tema predefinito risulta selezionato e il messaggio spiega il ripiego.
 
 Gli errori sono piccoli testi rossi nell'interfaccia, senza modali, nella sezione **Tema** vicino ai controlli:
 
@@ -119,7 +119,7 @@ Gli errori sono piccoli testi rossi nell'interfaccia, senza modali, nella sezion
 
 Una preferenza normalmente assente non è un errore e non mostra un avviso. Un tema non valido conserva una modalità valida, e viceversa.
 
-Il TOML usa le chiavi `theme = "schisaciaccole" | "openmove-1" | "openmove-2" | "openmove-3"` e `mode = "system" | "light" | "dark"`. Il salvataggio scrive solo ID espliciti: se l'utente non ha scelto un tema, la chiave `theme` non viene scritta. Una scrittura sostituisce il file atomicamente tramite un file temporaneo nella stessa directory e conserva eventuali chiavi TOML estranee. Un errore lascia attiva la scelta della sessione e conserva il file precedente. Un file TOML non valido può essere riparato selezionando una scelta valida nelle impostazioni.
+Il TOML usa le chiavi `theme = "schisaciaccole" | "bubblegum" | "electric-lavender" | "blue-field"` e `mode = "system" | "light" | "dark"`. Il salvataggio scrive solo ID espliciti: se l'utente non ha scelto un tema, la chiave `theme` non viene scritta. Una scrittura sostituisce il file atomicamente tramite un file temporaneo nella stessa directory e conserva eventuali chiavi TOML estranee. Un errore lascia attiva la scelta della sessione e conserva il file precedente. Un file TOML non valido può essere riparato selezionando una scelta valida nelle impostazioni.
 
 Le preferenze locali sono salvate in formato **TOML** nel file **`~/.config/schisaciaccole/config.toml`**, dove `~` indica la home dell'utente. Il percorso è fisso e vale anche per i fork: la coesistenza dell'app originale e di un fork non è considerata uno scenario realistico, quindi non sono richiesti namespace per fork o identificativi di distribuzione. Non serve introdurre un servizio di configurazione o sincronizzare la scelta nelle preferenze dei meeting.
 
@@ -130,16 +130,16 @@ Comportamento confermato per `SCHISACIACCOLE_DEFAULT_THEME`:
 | Valore nella build | Risultato |
 | --- | --- |
 | Variabile assente | `schisaciaccole`, il tema originale. |
-| `schisaciaccole`, `openmove-1`, `openmove-2` o `openmove-3` | Tema corrispondente come predefinito. |
-| Variabile presente ma vuota, oppure ID sconosciuto (compreso il rimosso `openmove`) | Fallimento della build con messaggio descrittivo e lista degli ID ammessi. |
+| `schisaciaccole`, `bubblegum`, `electric-lavender` o `blue-field` | Tema corrispondente come predefinito. |
+| Variabile presente ma vuota, oppure ID sconosciuto o rimosso | Fallimento della build con messaggio descrittivo e lista degli ID ammessi. |
 
 La variabile appartiene alla compilazione del desktop, come il backend URL; non è una configurazione del server né una lettura dell'ambiente a ogni avvio. La validazione deve usare lo stesso catalogo degli ID disponibili. Il build script dichiara `cargo:rerun-if-env-changed=SCHISACIACCOLE_DEFAULT_THEME` affinché Cargo riconsideri la scelta quando cambia.
 
-Esempio della build per il fork OpenMove, con URL segnaposto:
+Esempio di build con tema predefinito personalizzato, con URL segnaposto:
 
 ```sh
 SCHISACIACCOLE_BACKEND_URL=https://schisaciaccole.example.com \
-SCHISACIACCOLE_DEFAULT_THEME=openmove-1 \
+SCHISACIACCOLE_DEFAULT_THEME=bubblegum \
 cargo run --release -p schisaciaccole
 ```
 
@@ -157,7 +157,7 @@ Il catalogo è guidato dai dati ed è estendibile in codice: aggiungere un tema 
 
 - Build senza variabile, con ciascun ID valido, con valore vuoto e con ID sconosciuto; cambio della variabile senza pulizia manuale della build.
 - Avvio iniziale, scelta esplicita, riavvio, assenza di una scelta e aggiornamento che modifica il predefinito. Una scelta esplicita deve restare invariata; chi non ha scelto deve ricevere il nuovo predefinito.
-- Preferenza assente, legacy `distribution`, non valida o riferita a un tema rimosso (`openmove`); errore di scrittura con scelta attiva nella sessione e messaggio inline; errore di lettura con ripiego e messaggio distinto confermati.
+- Preferenza assente, legacy `distribution`, non valida o riferita a un tema rimosso; errore di scrittura con scelta attiva nella sessione e messaggio inline; errore di lettura con ripiego e messaggio distinto confermati.
 - Tutti e quattro i temi nelle modalità chiara, scura e di sistema, comprese le variazioni del sistema mentre l'app è aperta.
 - Contrasto di testo, icone, bordi funzionali e focus da tastiera su tutti i fondi pertinenti; stati normale, hover, premuto, selezionato e disabilitato.
 - Timer normale, pausa, avviso, scadenza, turni e Daily; messaggi di errore, dialoghi, schermata compatta e celebrazioni. Il significato degli stati deve restare riconoscibile senza affidarsi al solo colore.

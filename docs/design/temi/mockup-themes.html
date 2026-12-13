@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tema OpenMove, opzioni</title>
+<title>Temi, opzioni</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -15,16 +15,16 @@
   --card: #F6F6F9;
   --rule: #CFCFD9;
   --chip: #FFFFFF;
-  --om-blue: #4A47F7;
-  --om-orange: #D86F4E;
+  --accent-blue: #4A47F7;
+  --accent-orange: #D86F4E;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #18181D; --ink: #EEEEF4; --ink-2: #A9A8BC; --card: #222229; --rule: #34343F; --chip: #2B2B33; --om-blue: #6B68FF;
+    --bg: #18181D; --ink: #EEEEF4; --ink-2: #A9A8BC; --card: #222229; --rule: #34343F; --chip: #2B2B33; --accent-blue: #6B68FF;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #18181D; --ink: #EEEEF4; --ink-2: #A9A8BC; --card: #222229; --rule: #34343F; --chip: #2B2B33; --om-blue: #6B68FF;
+  --bg: #18181D; --ink: #EEEEF4; --ink-2: #A9A8BC; --card: #222229; --rule: #34343F; --chip: #2B2B33; --accent-blue: #6B68FF;
 }
 * { box-sizing: border-box; }
 body {
@@ -33,7 +33,7 @@ body {
 }
 code { font-family: inherit; font-weight: 600; }
 button { font: inherit; color: inherit; }
-:focus-visible { outline: 3px solid var(--om-orange); outline-offset: 2px; }
+:focus-visible { outline: 3px solid var(--accent-orange); outline-offset: 2px; }
 
 .app { display: grid; grid-template-columns: 260px minmax(0, 1fr); min-height: 100vh; }
 
@@ -72,7 +72,7 @@ main { padding: 32px clamp(16px, 3vw, 44px) 64px; min-width: 0; }
 .pager button:hover { border-color: var(--ink-2); }
 .desc { margin: 14px 0 0; color: var(--ink-2); max-width: 72ch; }
 .desc b { color: var(--ink); font-weight: 600; }
-.flag { margin: 12px 0 0; max-width: 72ch; font-size: 15px; border-left: 3px solid var(--om-orange); padding: 2px 0 2px 12px; }
+.flag { margin: 12px 0 0; max-width: 72ch; font-size: 15px; border-left: 3px solid var(--accent-orange); padding: 2px 0 2px 12px; }
 .swatches { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
 .swatch { display: flex; align-items: center; gap: 8px; background: var(--chip); border: 1px solid var(--rule); border-radius: 999px; padding: 4px 12px 4px 4px; font-size: 13px; }
 .swatch i { width: 22px; height: 22px; border-radius: 50%; display: block; box-shadow: inset 0 0 0 1px rgba(127,127,140,.35); }
@@ -186,7 +186,7 @@ details.tokens summary { cursor: pointer; padding: 12px 0; font-weight: 600; fon
 <div class="app">
   <aside>
     <div>
-      <h1>Tema OpenMove</h1>
+      <h1>Temi</h1>
       <p class="hint">Sei direzioni di colore, più la palette attuale come riferimento. Cambiano solo i colori dei token di <code>AppTheme</code>.</p>
     </div>
     <nav class="groups" aria-label="Opzioni del tema">
@@ -241,7 +241,7 @@ const OPTIONS = [
     checks: 'Titoli 6,4:1, testi ≥ 5,2:1, bordi 3,5:1 sulle schede.',
     p: { page:'#FFFFFF', surface:'#F8ECFB', 'border-soft':'#EED5F5', brand:'#4A47F7', 'on-brand':'#FFFFFF', text:'#1D1D1B', 'text-secondary':'#5E5468', 'text-brand':'#4A47F7', 'timer-title':'#9035AC', border:'#A666BB', turn:'#D86F4E', 'turn-text':'#A44428', 'turn-soft':'#FDEEE8', 'turn-tint':'#F4C6B7', 'on-turn':'#1D1D1B', focus:'#4A47F7', danger:'#4A47F7', 'on-danger':'#FFFFFF', 'timer-normal':'#4A47F7', knob:'#FFFFFF' } },
   { id: 'lavanda-elettrica', mode: 'light', name: 'Lavanda elettrica', tag: 'immersivo',
-    text: '<b>Tutta la finestra è tinta di blu</b>: pagina lavanda #ECEBFF, schede bianche che emergono, testo in inchiostro blu #15144A al posto del nero. Anche senza logo si riconosce OpenMove al primo sguardo.',
+    text: '<b>Tutta la finestra è tinta di blu</b>: pagina lavanda #ECEBFF, schede bianche che emergono, testo in inchiostro blu #15144A al posto del nero. Un tema immersivo e immediatamente riconoscibile.',
     swatches: [['Pagina','page'],['Schede','surface'],['Testo','text'],['Titoli e azioni','brand'],['Bordi','border'],['Turni','turn']],
     checks: 'Testi ≥ 6,3:1 ovunque, bordi 3,3:1 sulle schede, focus 4:1.',
     p: { page:'#ECEBFF', surface:'#FFFFFF', 'border-soft':'#D9D8FB', brand:'#4A47F7', 'on-brand':'#FFFFFF', text:'#15144A', 'text-secondary':'#47458C', 'text-brand':'#3B38E0', 'timer-title':'#3B38E0', border:'#6F6CE6', turn:'#D86F4E', 'turn-text':'#9C3F24', 'turn-soft':'#FBE6DD', 'turn-tint':'#F2BFAE', 'on-turn':'#15144A', focus:'#C2502E', danger:'#15144A', 'on-danger':'#FFFFFF', 'timer-normal':'#4A47F7', knob:'#FFFFFF' } },
@@ -255,7 +255,7 @@ const OPTIONS = [
     checks: 'Testi ≥ 6,2:1, bordi ≥ 3,4:1. I bottoni blu hanno poco stacco dalle schede (2,2:1): li regge il testo bianco, come oggi.',
     p: { page:'#222228', surface:'#2D2C4F', 'border-soft':'#3B3A66', brand:'#4A47F7', 'on-brand':'#FFFFFF', text:'#F5F5FF', 'text-secondary':'#C4C3E6', 'text-brand':'#AAA8FF', 'timer-title':'#D38BE7', border:'#7A78D0', turn:'#D86F4E', 'turn-text':'#F5A38A', 'turn-soft':'#3A2A24', 'turn-tint':'#704034', 'on-turn':'#1D1D1B', focus:'#CBF02C', danger:'#4A47F7', 'on-danger':'#FFFFFF', 'timer-normal':'#D38BE7', knob:'#FFFFFF' } },
   { id: 'campo-blu', mode: 'dark', name: 'Campo blu', tag: 'come il sito',
-    text: '<b>La pagina è il blu di marca</b>, come le sezioni di openmove.com: testo bianco, schede blu profondo, titoli e selezione gialli, bottoni bianchi con testo blu. È la versione più riconoscibile; più che “scura” è una modalità a testo chiaro.',
+    text: '<b>La pagina è il blu acceso</b>: testo bianco, schede blu profondo, titoli e selezione gialli, bottoni bianchi con testo blu. È la versione più riconoscibile; più che “scura” è una modalità a testo chiaro.',
     flag: 'Cambia due ruoli confermati: Avvia diventa bianco (il blu sul blu sparirebbe) e i titoli diventano gialli invece che rosa, che sul blu arriva solo a 3,1:1.',
     swatches: [['Pagina','page'],['Schede','surface'],['Azioni','brand'],['Titoli','timer-title'],['Turni','turn'],['Focus','focus']],
     checks: 'Testo 5,9:1 sulla pagina, secondario 4,7:1, titoli gialli 4,5:1, bottoni 8:1.',
@@ -369,7 +369,7 @@ function show(i, push = true) {
   $('o-tokens').innerHTML = Object.entries(o.p).map(([k, v]) =>
     `<div><i style="background:${v}"></i>${TOKEN_LABELS[k] || k}<span>${v}</span></div>`).join('');
   document.querySelectorAll('.opt-btn').forEach(b => b.setAttribute('aria-current', String(+b.dataset.i === current)));
-  document.title = `${o.name} (${o.mode === 'light' ? 'chiaro' : 'scuro'}) · Tema OpenMove`;
+  document.title = `${o.name} (${o.mode === 'light' ? 'chiaro' : 'scuro'}) · Temi`;
   if (push) history.replaceState(null, '', '#' + o.id);
 }
 
