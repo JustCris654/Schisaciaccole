@@ -13,9 +13,9 @@ pub fn palette(theme: ThemeId, dark: bool) -> ThemePalette {
 fn palettes(theme: ThemeId) -> (ThemePalette, ThemePalette) {
     match theme {
         ThemeId::Schisaciaccole => (schisaciaccole_light(), schisaciaccole_dark()),
-        ThemeId::OpenMove1 => (openmove_1_light(), openmove_1_dark()),
-        ThemeId::OpenMove2 => (openmove_2_light(), openmove_2_dark()),
-        ThemeId::OpenMove3 => (openmove_3_light(), openmove_3_dark()),
+        ThemeId::Bubblegum => (bubblegum_light(), bubblegum_dark()),
+        ThemeId::ElectricLavender => (electric_lavender_light(), electric_lavender_dark()),
+        ThemeId::BlueField => (blue_field_light(), blue_field_dark()),
     }
 }
 
@@ -101,7 +101,7 @@ fn schisaciaccole_dark() -> ThemePalette {
     }
 }
 
-fn openmove_1_light() -> ThemePalette {
+fn bubblegum_light() -> ThemePalette {
     ThemePalette {
         page: color(0xFFFFFFFF),
         surface: color(0xF8ECFBFF),
@@ -142,7 +142,7 @@ fn openmove_1_light() -> ThemePalette {
     }
 }
 
-fn openmove_1_dark() -> ThemePalette {
+fn bubblegum_dark() -> ThemePalette {
     ThemePalette {
         page: color(0x222228FF),
         surface: color(0x2D2C4FFF),
@@ -183,7 +183,7 @@ fn openmove_1_dark() -> ThemePalette {
     }
 }
 
-fn openmove_2_light() -> ThemePalette {
+fn electric_lavender_light() -> ThemePalette {
     ThemePalette {
         page: color(0xFFFFFFFF),
         surface: color(0xEEEEFFFF),
@@ -224,7 +224,7 @@ fn openmove_2_light() -> ThemePalette {
     }
 }
 
-fn openmove_2_dark() -> ThemePalette {
+fn electric_lavender_dark() -> ThemePalette {
     ThemePalette {
         page: color(0x1D1D1BFF),
         surface: color(0x4A47F7FF),
@@ -265,7 +265,7 @@ fn openmove_2_dark() -> ThemePalette {
     }
 }
 
-fn openmove_3_light() -> ThemePalette {
+fn blue_field_light() -> ThemePalette {
     ThemePalette {
         page: color(0xECEBFFFF),
         surface: color(0xFFFFFFFF),
@@ -306,7 +306,7 @@ fn openmove_3_light() -> ThemePalette {
     }
 }
 
-fn openmove_3_dark() -> ThemePalette {
+fn blue_field_dark() -> ThemePalette {
     ThemePalette {
         page: color(0x4A47F7FF),
         surface: color(0x3633D6FF),

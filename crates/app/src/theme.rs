@@ -290,11 +290,11 @@ mod tests {
         let distribution = VisualPreferences::parse("mode = 'dark'");
         let explicit = VisualPreferences::parse("theme = 'schisaciaccole'");
         assert_eq!(
-            distribution.theme.resolve(ThemeId::OpenMove1),
-            ThemeId::OpenMove1
+            distribution.theme.resolve(ThemeId::Bubblegum),
+            ThemeId::Bubblegum
         );
         assert_eq!(
-            explicit.theme.resolve(ThemeId::OpenMove1),
+            explicit.theme.resolve(ThemeId::Bubblegum),
             ThemeId::Schisaciaccole
         );
     }
@@ -340,7 +340,7 @@ mod tests {
         let directory = test_directory();
         let path = directory.join("nested/config.toml");
         let mut preferences = VisualPreferences::parse("other = 'retained'");
-        preferences.theme = ThemeChoice::Explicit(ThemeId::OpenMove1);
+        preferences.theme = ThemeChoice::Explicit(ThemeId::Bubblegum);
         preferences.mode = AppearanceMode::Light;
         preferences.save(&path);
         assert!(preferences.notice.is_empty());
@@ -366,13 +366,13 @@ mod tests {
         let path = directory.join("not-a-directory");
         fs::write(&path, "untouched").unwrap();
         let mut preferences = VisualPreferences {
-            theme: ThemeChoice::Explicit(ThemeId::OpenMove1),
+            theme: ThemeChoice::Explicit(ThemeId::Bubblegum),
             mode: AppearanceMode::Dark,
             ..VisualPreferences::default()
         };
         preferences.save(&path.join("config.toml"));
         assert_eq!(preferences.notice, WRITE_NOTICE);
-        assert_eq!(preferences.theme, ThemeChoice::Explicit(ThemeId::OpenMove1));
+        assert_eq!(preferences.theme, ThemeChoice::Explicit(ThemeId::Bubblegum));
         assert_eq!(preferences.mode, AppearanceMode::Dark);
         assert_eq!(fs::read_to_string(path).unwrap(), "untouched");
         fs::remove_dir_all(directory).unwrap();
@@ -426,8 +426,8 @@ mod tests {
     }
 
     #[test]
-    fn removed_openmove_id_falls_back_with_notice() {
-        let preferences = VisualPreferences::parse("theme = 'openmove'");
+    fn unknown_theme_id_alone_falls_back_with_notice() {
+        let preferences = VisualPreferences::parse("theme = 'legacy-theme'");
         assert_eq!(preferences.theme, ThemeChoice::BuildDefault);
         assert_eq!(preferences.notice, INVALID_NOTICE);
     }
@@ -455,7 +455,7 @@ mod tests {
             );
         }
         assert_eq!(
-            ThemeChoice::Explicit(ThemeId::OpenMove1).catalog_index(ThemeId::OpenMove3),
+            ThemeChoice::Explicit(ThemeId::Bubblegum).catalog_index(ThemeId::BlueField),
             1
         );
     }

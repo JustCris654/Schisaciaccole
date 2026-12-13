@@ -926,7 +926,7 @@ mod visual_tests {
         let help_windows = Rc::new(RefCell::new(Vec::new()));
         let _observer = configure_system_appearance(&window, help_windows.clone()).unwrap();
         let mut preferences = theme::VisualPreferences::default();
-        preferences.theme = theme::ThemeChoice::Explicit(theme_catalog::ThemeId::OpenMove1);
+        preferences.theme = theme::ThemeChoice::Explicit(theme_catalog::ThemeId::Bubblegum);
         render_visual_preferences(
             &window,
             &preferences,
